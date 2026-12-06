@@ -63,7 +63,7 @@
   - `build.bat`: **PASSED** (exit code `0`).
   - `compile.bat tests\poc_print42.mini build\poc_print42.exe`: **PASSED** (Stages 1, 2, and 3 all succeeded, exit code `0`). Generated `.asm` verified (`mov eax, 42` + `WriteInt` + `Crlf`, `mov eax, -7` + `WriteInt` + `Crlf`). `build\poc_print42.exe` exited with `0` (console stdout from `WriteInt` is visible when run in a real console).
   - `compile.bat tests\poc_invalid.mini build\poc_invalid.exe`: **PASSED** (failed cleanly at Stage 1 with exit code `1`, `build\poc_invalid.exe` not created).
-  - Mac CrossOver smoke test: **PENDING** (see `docs/crossover-guide.md`).
+  - Mac CrossOver smoke test (`MiniLang` bottle, Issue #1): **PASSED** on 2026-12-06 (`build.bat` fixed for Wine `cmd.exe` via `pushd` + unquoted `*.asm`; `compile.bat tests\poc_print42.mini build\poc_print42.exe` succeeded and printed `+42` and `-7`; `compile.bat tests\poc_invalid.mini build\poc_invalid.exe` failed at Stage 1 with exit code `1` and did not create `build\poc_invalid.exe`).
 - **Viva Summary**:
   `ReadSourceFile` and `WriteOutputFile` wrap Irvine32 file handles with explicit `INVALID_HANDLE_VALUE` and byte-count checks so I/O failures always close the handle and return `STATUS_ERR_IO`. `CompilePrintLines` proves the Days 1–2 end-to-end pipeline by reading `print <INT>` lines from a `.mini` file, emitting a standalone `.asm` program, and letting `compile.bat` assemble and link it into a runnable Windows executable.
 

@@ -55,4 +55,4 @@ Run these commands from the repo root inside CrossOver `cmd.exe`:
 
 | Date | Bottle / macOS | `build.bat` | `compile.bat` | Notes |
 | --- | --- | --- | --- | --- |
-| Pending | — | Pending | Pending | Run on Mac CrossOver bottle |
+| 2026-12-06 | `MiniLang` / macOS | PASS | PASS | `build.bat` updated (`pushd` + unquoted `*.asm` for Wine `cmd.exe`); `poc_print42.exe` printed `+42` and `-7`; `poc_invalid.mini` failed at Stage 1 (exit code `1`, no `.exe` produced). |

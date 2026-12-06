@@ -24,15 +24,18 @@ if defined IRVINE_LIB set "LINK_LIB=/LIBPATH:"%IRVINE_LIB%""
 
 echo [build] Assembling modules...
 set "OBJS="
-for %%F in ("%SRC_DIR%\*.asm") do (
+pushd "%SRC_DIR%"
+for %%F in (*.asm) do (
     echo [build]   ml.exe %%~nxF
-    "%MINILANG_ML%" /nologo /c /coff /Zi %ML_INC% /I"%SRC_DIR%" /Fo"%BUILD_DIR%\%%~nF.obj" "%%F"
+    "%MINILANG_ML%" /nologo /c /coff /Zi %ML_INC% /I"%SRC_DIR%" /Fo"%BUILD_DIR%\%%~nF.obj" "%SRC_DIR%\%%F"
     if errorlevel 1 (
+        popd
         echo [build] ERROR: Assembly failed for %%~nxF
         exit /b 1
     )
     set "OBJS=!OBJS! "%BUILD_DIR%\%%~nF.obj""
 )
+popd
 
 echo [build] Linking compiler.exe...
 "%MINILANG_LINK%" /nologo /MACHINE:X86 /SUBSYSTEM:CONSOLE /DEBUG %LINK_LIB% /OUT:"%ROOT_DIR%\compiler.exe" %OBJS% Irvine32.lib kernel32.lib user32.lib

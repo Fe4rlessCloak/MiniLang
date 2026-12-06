@@ -198,4 +198,123 @@ write_err:
     ret
 WriteOutputFile ENDP
 
+; ----------------------------------------------------------------------------
+; Internal helper: AppendDiagStr
+; Appends null-terminated pStr to [EDI] while ECX < 511. Updates EDI, ECX.
+; ----------------------------------------------------------------------------
+AppendDiagStr PROC USES eax esi, pStr:PTR BYTE
+    mov esi, pStr
+    test esi, esi
+    jz done_str
+next_ch:
+    mov al, [esi]
+    test al, al
+    jz done_str
+    cmp ecx, 511
+    jae done_str
+    mov [edi], al
+    inc esi
+    inc edi
+    inc ecx
+    jmp next_ch
+done_str:
+    ret
+AppendDiagStr ENDP
+
+; ----------------------------------------------------------------------------
+; Internal helper: AppendDiagUInt
+; Formats unsigned DWORD val as decimal ASCII into [EDI] while ECX < 511.
+; ----------------------------------------------------------------------------
+AppendDiagUInt PROC USES eax ebx edx esi, val:DWORD
+    LOCAL tmp[12]:BYTE
+
+    mov eax, val
+    lea esi, tmp
+    xor ebx, ebx                    ; digit count
+div_loop:
+    xor edx, edx
+    mov esi, 10
+    div esi                         ; EAX = quotient, EDX = remainder
+    add dl, '0'
+    mov tmp[ebx], dl
+    inc ebx
+    test eax, eax
+    jnz div_loop
+
+emit_digits:
+    dec ebx
+    cmp ecx, 511
+    jae done_uint
+    mov al, tmp[ebx]
+    mov [edi], al
+    inc edi
+    inc ecx
+    test ebx, ebx
+    jnz emit_digits
+done_uint:
+    ret
+AppendDiagUInt ENDP
+
+; ----------------------------------------------------------------------------
+; PrintDiagnostic
+; Formats "<file>:<line>:<col>: error: <msg>\r\n" (or "<file>: error: <msg>\r\n"
+; when line == 0) into a 512-byte stack buffer and writes it to STD_ERROR_HANDLE.
+; Returns STATUS_OK (0) or STATUS_ERR_IO (2).
+; ----------------------------------------------------------------------------
+PrintDiagnostic PROC USES ebx ecx edx esi edi,
+    pFile:PTR BYTE, line:DWORD, col:DWORD, pMsg:PTR BYTE
+    LOCAL diagBuf[512]:BYTE
+    LOCAL hErr:DWORD
+    LOCAL written:DWORD
+
+    lea edi, diagBuf
+    xor ecx, ecx                    ; byte count in diagBuf
+
+    INVOKE AppendDiagStr, pFile
+    cmp line, 0
+    je emit_err_prefix
+    mov BYTE PTR [edi], ':'
+    inc edi
+    inc ecx
+    INVOKE AppendDiagUInt, line
+    mov BYTE PTR [edi], ':'
+    inc edi
+    inc ecx
+    INVOKE AppendDiagUInt, col
+
+emit_err_prefix:
+    .data
+    diagErrTag BYTE ": error: ", 0
+    .code
+    INVOKE AppendDiagStr, ADDR diagErrTag
+    INVOKE AppendDiagStr, pMsg
+
+    cmp ecx, 510
+    jae write_diag
+    mov BYTE PTR [edi], 13
+    inc edi
+    mov BYTE PTR [edi], 10
+    inc edi
+    add ecx, 2
+
+write_diag:
+    push ecx
+    INVOKE GetStdHandle, STD_ERROR_HANDLE
+    pop ecx
+    cmp eax, INVALID_HANDLE_VALUE
+    je diag_io_err
+    mov hErr, eax
+
+    lea edx, diagBuf
+    INVOKE WriteFile, hErr, edx, ecx, ADDR written, 0
+    test eax, eax
+    jz diag_io_err
+    mov eax, STATUS_OK
+    ret
+
+diag_io_err:
+    mov eax, STATUS_ERR_IO
+    ret
+PrintDiagnostic ENDP
+
 END

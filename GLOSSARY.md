@@ -27,3 +27,15 @@ _Avoid_: Error code, return flag, exit value
 **Diagnostic**:
 A formatted error message reporting a failure reason and its location in the **Source Program** (`file:line:col: error: ...`).
 _Avoid_: Error string, log message, exception
+
+**Token**:
+A single recognized word, signed integer, or operator from one line of a **Source Program**, recorded with its kind, line, and column.
+_Avoid_: Lexeme, symbol, word
+
+**Statement**:
+One MiniLang instruction on a single line of a **Source Program** (such as `let`, `set`, `add`, `sub`, `print`, `if`, `while`, `end`, or `read`).
+_Avoid_: Command, line, expression
+
+**Operand**:
+A value argument to a **Statement** or **Intermediate Representation (IR)** instruction, representing either a declared variable or a 32-bit signed integer literal.
+_Avoid_: Argument, parameter, value

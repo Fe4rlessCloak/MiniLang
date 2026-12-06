@@ -11,8 +11,42 @@ STATUS_ERR_RANGE   EQU 4        ; Number or buffer capacity out of range
 MAX_PATH_LEN       EQU 260      ; Windows MAX_PATH buffer size (bytes)
 SRC_BUF_SIZE       EQU 65536    ; Max Source Program size (64 KB)
 OUT_BUF_SIZE       EQU 131072   ; Max Emitted Assembly size (128 KB)
+MAX_TOKENS_PER_LINE EQU 16      ; Max Tokens on a single source line
+
+; --- Token Kinds ---
+TOK_NONE           EQU 0        ; Empty / uninitialized token slot
+TOK_IDENT          EQU 1        ; Word (identifier or keyword)
+TOK_INT            EQU 2        ; Signed 32-bit decimal integer literal
+TOK_ASSIGN         EQU 3        ; '=' operator
+TOK_CMP            EQU 4        ; Comparison operator (==, !=, <, <=, >, >=)
+
+; --- Token Structure (24 bytes) ---
+TOKEN STRUCT
+    kind      DWORD ?           ; TOK_* constant
+    srcOffset DWORD ?           ; Byte offset into srcBuf
+    len       DWORD ?           ; Token length in bytes
+    line      DWORD ?           ; 1-based line number
+    col       DWORD ?           ; 1-based column number
+    intVal    SDWORD ?          ; Parsed value when kind == TOK_INT
+TOKEN ENDS
+
+; --- Statement Kinds ---
+STMT_NONE          EQU 0        ; Blank or comment-only line
+STMT_LET           EQU 1
+STMT_SET           EQU 2
+STMT_ADD           EQU 3
+STMT_SUB           EQU 4
+STMT_PRINT         EQU 5
+STMT_IF            EQU 6
+STMT_WHILE         EQU 7
+STMT_END           EQU 8
+STMT_READ          EQU 9
 
 ; --- Procedure Prototypes (STDCALL, EAX returns Status Code) ---
 ParseCommandLine PROTO pInPath:PTR BYTE, pOutPath:PTR BYTE
 ReadSourceFile   PROTO pPath:PTR BYTE, pBuf:PTR BYTE, bufSize:DWORD, pBytesRead:PTR DWORD
 WriteOutputFile  PROTO pPath:PTR BYTE, pBuf:PTR BYTE, byteCount:DWORD
+ParseInteger     PROTO pStr:PTR BYTE, len:DWORD, pOutVal:PTR SDWORD
+TokenizeLine     PROTO pSrc:PTR BYTE, lineStartOff:DWORD, lineLen:DWORD, lineNum:DWORD, pTokens:PTR TOKEN, pTokenCount:PTR DWORD
+PrintDiagnostic  PROTO pFile:PTR BYTE, line:DWORD, col:DWORD, pMsg:PTR BYTE
+ParseStatement   PROTO pFile:PTR BYTE, pSrc:PTR BYTE, pTokens:PTR TOKEN, tokCount:DWORD, pStmtKind:PTR DWORD

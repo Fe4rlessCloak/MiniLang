@@ -13,4 +13,6 @@ SRC_BUF_SIZE       EQU 65536    ; Max Source Program size (64 KB)
 OUT_BUF_SIZE       EQU 131072   ; Max Emitted Assembly size (128 KB)
 
 ; --- Procedure Prototypes (STDCALL, EAX returns Status Code) ---
-; ParseCommandLine PROTO pInPath:PTR BYTE, pOutPath:PTR BYTE
+ParseCommandLine PROTO pInPath:PTR BYTE, pOutPath:PTR BYTE
+ReadSourceFile   PROTO pPath:PTR BYTE, pBuf:PTR BYTE, bufSize:DWORD, pBytesRead:PTR DWORD
+WriteOutputFile  PROTO pPath:PTR BYTE, pBuf:PTR BYTE, byteCount:DWORD

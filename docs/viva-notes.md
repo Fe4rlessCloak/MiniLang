@@ -164,3 +164,28 @@
   - Regression: `test_parseint.exe` (**PASSED**, exit `0`), `test_tokenize.exe` (**PASSED**, exit `0`), `test_diag.exe` (**PASSED**, exit `0`).
 - **Viva Summary**:
   `ParseStatement` validates a tokenized line against all nine MiniLang **Statement** rules using a parallel keyword table (`MatchKeyword`) and shared `IsUserIdent` / `IsOperand` helpers so keywords cannot be misused as variable names. On any grammar mismatch, it calls `PrintDiagnostic` with the offending token's exact line and column before returning `STATUS_ERR_SYNTAX`.
+
+---
+
+## Session 8 (Tooling): macOS CrossOver Test Runner (`test.sh`)
+
+- **Date**: 2026-12-21
+- **Scope**: `test.sh` (repo root) and `tests/poc_print42.expected`, plus documentation in `docs/crossover-guide.md`. No `.asm` files changed.
+- **Contract**:
+  - **Usage**: `./test.sh [test-name ...]` from the repo root; environment overrides `CX_BOTTLE` (default `MiniLang`), `CX_ROOT`, `WINEPREFIX`.
+  - **Inputs**: `tests/<name>.mini`; optional `tests/<name>.expected` (normalized stdout: CR removed, optional leading `+` removed).
+  - **Outputs**: Builds `compiler.exe` and `build/<name>.exe` via existing `crossover_env.bat`, `build.bat`, `compile.bat`; prints `[PASS]`/`[FAIL]` per test and `passed/total`; exit code `0` only if build and all selected tests pass (`1` on failure, `2` on setup error).
+  - **Convention**: with `.expected` -> compile and run must succeed and output must match; without `.expected` -> compile must fail (non-zero exit) and produce no `.exe`.
+- **Changed / Added Files**:
+  - `test.sh` (new, executable; CrossOver/bottle auto-detection, Windows path mapping, pty output capture, assertion loop).
+  - `tests/poc_print42.expected` (new: `42`, `-7`).
+  - `docs/crossover-guide.md` (test log row + Section 5 usage).
+- **Trace Summary**:
+  - Normal (`./test.sh`): detects `CrossOver.app` in `~/Applications`, bottle `MiniLang`, repo as `y:\Documents\MiniLang`; build PASS; `poc_invalid` has no `.expected` so compile exit `1` and no `build\poc_invalid.exe` -> PASS; `poc_print42` compiles, runs under `script` pty, pty escape codes and leading `+` stripped -> output `42`/`-7` matches `.expected` -> PASS; exit `0`.
+  - Failure (`zz_tmp.mini` printing `1` with `.expected` = `2`): reported `[FAIL] zz_tmp: output mismatch`, `0/1 tests passed`, exit `1` (temporary files removed).
+- **Test Results**:
+  - `./test.sh` on 2026-12-21 (`MiniLang` bottle, CrossOver 26.3.0): **PASSED** (`2/2 tests passed`, exit `0`).
+  - `./test.sh poc_print42` (filtered run): **PASSED** (`1/1 tests passed`, exit `0`).
+  - Deliberate mismatch case: **detected as FAIL** with exit `1`.
+- **Viva Summary**:
+  `test.sh` wraps the existing Windows batch pipeline in a macOS test runner that discovers the CrossOver bottle, maps the repo to a Windows drive, and asserts compile/run behaviour from tiny declarative files in `tests/`. It works around two Wine behaviours: generated executables only show Irvine32 console output on a pseudo-terminal (`script`), and the background `wineserver` can hold shell pipes open, so output is captured via temp files and the bottle's wineserver is stopped on exit.

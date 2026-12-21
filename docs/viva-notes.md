@@ -18,8 +18,8 @@
   - Windows `build.bat` (`IRVINE_INCLUDE=C:\Irvine`, `IRVINE_LIB=C:\Irvine`): **PASSED** (assembled `MiniLang/main.asm` to `build/main.obj`, linked `compiler.exe`, exit code `0`).
   - Windows `compiler.exe` smoke run: exited with code `0` (stdout not captured in redirected pipe because Irvine32 `WriteString` writes to the console handle directly).
   - Mac CrossOver smoke test: **PENDING** (see `docs/crossover-guide.md`).
-- **Viva Summary**:
-  Session 1 established the shared `STDCALL` interface and status-code constants in `MiniLang/common.inc`, along with environment-configurable `build.bat` and `compile.bat` scripts that separate the compiler build from compiling `.mini` programs. Every build and compile stage checks exit codes and deletes any stale output before linking so a failed build cannot look like a success.
+- **Viva Summary** (say it like this):
+  Session 1 was the setup. We made one shared header file, `common.inc`, so every part of the compiler agrees on the same rules: how functions pass arguments, what result codes mean (`0` = OK, anything else = something failed), and the size limits. Then we made two scripts. `build.bat` builds the compiler itself. `compile.bat` uses the compiler to turn a `.mini` program into an `.exe`. Both scripts check the result of every step, and delete the old output first — so if a step fails, we stop, and a leftover file from last time can never make it look like it worked.
 
 ---
 
@@ -41,8 +41,8 @@
   - `.\compiler.exe` (0 args): exit code `1` (`STATUS_ERR_ARGS`).
   - `.\compiler.exe onlyone.mini` (1 arg): exit code `1` (`STATUS_ERR_ARGS`).
   - `.\compiler.exe "my test.mini" out.asm` (2 args, quoted path with space): exit code `0` (`STATUS_OK`).
-- **Viva Summary**:
-  `ParseCommandLine` calls Win32 `GetCommandLineA` to get the raw command-line string and uses a shared helper `CopyOneArg` three times: once to skip the compiler's own path and twice to extract `<input.mini>` and `<output.asm>`. `CopyOneArg` skips spaces and tabs, handles double-quoted paths containing spaces, enforces the `MAX_PATH_LEN - 1` buffer limit, and returns an explicit `Status Code` in `EAX`.
+- **Viva Summary** (say it like this):
+  `ParseCommandLine` asks Windows for the command line as one long piece of text (`GetCommandLineA`), then walks along it with a cursor. It calls the helper `CopyOneArg` three times: first to skip our own program name, then to copy the input file name into `inPath`, then the output file name into `outPath`. `CopyOneArg` skips spaces and tabs, understands quoted names like `"my test.mini"` (spaces inside quotes belong to the name), refuses names longer than 259 characters instead of overflowing the buffer, ends each name with a null terminator, and reports the result back in `EAX` (`0` = OK, `1` = missing argument, `4` = too long).
 
 ---
 
@@ -64,8 +64,8 @@
   - `compile.bat tests\poc_print42.mini build\poc_print42.exe`: **PASSED** (Stages 1, 2, and 3 all succeeded, exit code `0`). Generated `.asm` verified (`mov eax, 42` + `WriteInt` + `Crlf`, `mov eax, -7` + `WriteInt` + `Crlf`). `build\poc_print42.exe` exited with `0` (console stdout from `WriteInt` is visible when run in a real console).
   - `compile.bat tests\poc_invalid.mini build\poc_invalid.exe`: **PASSED** (failed cleanly at Stage 1 with exit code `1`, `build\poc_invalid.exe` not created).
   - Mac CrossOver smoke test (`MiniLang` bottle, Issue #1): **PASSED** on 2026-12-06 (`build.bat` fixed for Wine `cmd.exe` via `pushd` + unquoted `*.asm`; `compile.bat tests\poc_print42.mini build\poc_print42.exe` succeeded and printed `+42` and `-7`; `compile.bat tests\poc_invalid.mini build\poc_invalid.exe` failed at Stage 1 with exit code `1` and did not create `build\poc_invalid.exe`).
-- **Viva Summary**:
-  `ReadSourceFile` and `WriteOutputFile` wrap Irvine32 file handles with explicit `INVALID_HANDLE_VALUE` and byte-count checks so I/O failures always close the handle and return `STATUS_ERR_IO`. `CompilePrintLines` proves the Days 1–2 end-to-end pipeline by reading `print <INT>` lines from a `.mini` file, emitting a standalone `.asm` program, and letting `compile.bat` assemble and link it into a runnable Windows executable.
+- **Viva Summary** (say it like this):
+  Session 3 gave the compiler its hands: moving file contents. `ReadSourceFile` opens the input path, reads the file into `srcBuf` (leaving one byte for a null terminator), records how many bytes it read, and always closes the file — any failure returns `STATUS_ERR_IO (2)`. `CompilePrintLines` walks through `srcBuf` character by character, skipping blank lines and `;` comments; every real line must be `print <integer>`, and for each one it appends assembly text (`mov eax, <digits>`, `call WriteInt`, `call Crlf`) to `outBuf` using the helper `AppendStr`, which checks the 128 KB limit before every write. Bad input returns `STATUS_ERR_SYNTAX (3)`; a full buffer returns `STATUS_ERR_RANGE (4)`. `WriteOutputFile` then creates the output `.asm`, writes exactly the bytes asked for, and closes it. `main` runs these in order — parse names, read, compile, write — and only creates the output file after compilation succeeds, so a bad program never leaves a fake-success file behind. Proof: `poc_print42.mini` produced a runnable `.exe` printing `+42` and `-7`, while `poc_invalid.mini` (`print abc`) failed at stage 1 with no `.exe` created. Nobody types a program into the terminal — the terminal only supplies the two file names.
 
 
 ---
@@ -90,8 +90,8 @@
   - `build.bat` (`IRVINE_INCLUDE=C:\Irvine`, `IRVINE_LIB=C:\Irvine`): **PASSED** (assembled `lexer.asm`, `main.asm`, `utils.asm`; linked `compiler.exe`, exit code `0`).
   - `test_parseint.exe` (12 assertions: `0`, `42`, `-7`, `2147483647`, `-2147483648`, `2147483648`, `-2147483649`, `99999999999`, `"-"`, `""`, `"12abc"`, `"+42"`): **PASSED** (exit code `0`).
   - Regression: `compile.bat tests\poc_print42.mini build\poc_print42.exe` (**PASSED**, exit `0`) and `compile.bat tests\poc_invalid.mini build\poc_invalid.exe` (**PASSED**, failed at Stage 1 with exit `1`).
-- **Viva Summary**:
-  `ParseInteger` converts an ASCII slice matching `[ "-" ] digit { digit }` into a 32-bit signed integer using an unsigned magnitude accumulator (`EDI`) so `-2147483648` (`80000000h`) can be checked and negated without signed-overflow undefined behavior. It checks 32-bit multiplication overflow (`EDX != 0`), addition carry (`CF`), and sign-specific magnitude limits (`7FFFFFFFh` for positive, `80000000h` for negative), returning explicit `STATUS_ERR_SYNTAX` or `STATUS_ERR_RANGE` codes in `EAX`.
+- **Viva Summary** (say it like this):
+  Session 4 introduced the `TOKEN` record (24 bytes): a chunk's kind, where it lives in `srcBuf` (offset + length — the text is pointed at, never copied), its line and column, and its numeric value if it is an integer. It also added `ParseInteger`, which turns a slice of digit text like `"-42"` into the real signed 32-bit number. It reads the digits one by one (`magnitude = magnitude × 10 + digit`), remembers a leading `-` in a flag, and checks overflow three ways: the multiply spilling out of 32 bits, the add setting the carry flag, and a limit check after every digit (`7FFFFFFFh` max for positive, `80000000h` for negative — that asymmetry is exactly why `-2147483648` works). Empty input, a lone `-`, or any non-digit (including `+`) is a syntax error (`3`); a number out of range is `4`. It prints nothing itself — it just writes the value through a pointer and returns the code in `EAX`.
 ---
 
 ## Session 5 (Days 3–4): `TokenizeLine` in `MiniLang/lexer.asm`
@@ -114,8 +114,8 @@
   - `build.bat` (`IRVINE_INCLUDE=C:\Irvine`, `IRVINE_LIB=C:\Irvine`): **PASSED** (exit code `0`).
   - `test_tokenize.exe` (8 test groups covering `let x = -42 ; comment`, `<=`, `!=`, comment-only line, `12abc`, lone `!`, `2147483648`, and 17-token overflow): **PASSED** (exit code `0`).
   - Regression: `test_parseint.exe` (**PASSED**, exit `0`), `compile.bat tests\poc_print42.mini build\poc_print42.exe` (**PASSED**, exit `0`), `compile.bat tests\poc_invalid.mini build\poc_invalid.exe` (**PASSED**, Stage 1 exit `1`).
-- **Viva Summary**:
-  `TokenizeLine` scans one line of `srcBuf` without CR/LF, skipping spaces and tabs, stopping at `;` comments, and classifying words (`TOK_IDENT`), signed numbers (`TOK_INT` via `ParseInteger`), `=` (`TOK_ASSIGN`), and comparison operators (`TOK_CMP`). Each token records its 1-based line, 1-based column, and `srcOffset` into `srcBuf`, while enforcing the `MAX_TOKENS_PER_LINE` (16) limit to prevent buffer overruns.
+- **Viva Summary** (say it like this):
+  `TokenizeLine` takes one line of `srcBuf` (start offset, length without CR/LF, line number) and chops it into labelled chunks. It walks along the line: spaces and tabs are skipped, `;` ends the line (comment). A letter or `_` starts a word, which continues over letters, digits, and `_` (`TOK_IDENT` — keywords and variable names look the same at this stage). A digit or `-` starts a number: it greedily swallows digits, letters, and `_` into one slice so `12abc` is caught as a single bad number, then hands the slice to `ParseInteger` — success becomes a `TOK_INT` carrying the real value, failure stops everything with that error code. `=` alone is `TOK_ASSIGN`, `==` is a comparison, `!` must be followed by `=` to make `!=`, and `<`/`>` take an optional `=`. Before writing each token it checks the array has room (a 17th token on one line is a range error, `4`), then fills in the kind, the chunk's offset and length back into `srcBuf`, its 1-based line and column, and the integer value. At the end it stores how many tokens it made and returns `0`.
 ---
 
 ## Session 6 (Days 3–4): `PrintDiagnostic` in `MiniLang/utils.asm`
@@ -138,8 +138,8 @@
   - `build.bat` (`IRVINE_INCLUDE=C:\Irvine`, `IRVINE_LIB=C:\Irvine`): **PASSED** (exit code `0`).
   - `test_diag.exe` (`2>` stderr capture): **PASSED** (exit code `0`; verified exact stderr lines `program.mini:4:7: error: undeclared variable "total"` and `missing.mini: error: cannot open file`).
   - Regression: `test_parseint.exe` (**PASSED**, exit `0`) and `test_tokenize.exe` (**PASSED**, exit `0`).
-- **Viva Summary**:
-  `PrintDiagnostic` formats a standardized `file:line:col: error: <msg>` **Diagnostic** into a bounded 512-byte local stack buffer using `AppendDiagStr` and `AppendDiagUInt`, then writes it directly to Win32 `STD_ERROR_HANDLE` via `WriteFile`. Writing to standard error ensures diagnostics appear in both interactive consoles and redirected test pipes without touching Irvine32's console-only output.
+- **Viva Summary** (say it like this):
+  Before Session 6, errors were plain strings with no location. `PrintDiagnostic` gives every error an address: `program.mini:4:7: error: undeclared variable "total"`. It builds that line piece by piece in a 512-byte stack buffer using two helpers: `AppendDiagStr` copies text (file name, `": error: "`, the message), and `AppendDiagUInt` turns a number into decimal text by repeatedly dividing by 10. Both helpers stop at 511 bytes, so the buffer can never overflow — an over-long message is truncated, not crashed. If `line` is `0`, the `:line:col` part is left out. Finally `PrintDiagnostic` writes the finished line to standard error (`STD_ERROR_HANDLE` via `WriteFile`), not to normal output, so errors still show up when output is piped to a file. It returns `0` on success, or `STATUS_ERR_IO (2)` if even the error message could not be written.
 ---
 
 ## Session 7 (Days 3–4): `ParseStatement` in `MiniLang/parser.asm`
@@ -162,8 +162,8 @@
   - `build.bat` (`IRVINE_INCLUDE=C:\Irvine`, `IRVINE_LIB=C:\Irvine`): **PASSED** (assembled `lexer.asm`, `main.asm`, `parser.asm`, `utils.asm`; linked `compiler.exe`, exit `0`).
   - `test_parser.exe` (17 tests: all 10 `STMT_*` forms + 7 malformed inputs): **PASSED** (exit code `0`; verified all 7 `stderr` diagnostics).
   - Regression: `test_parseint.exe` (**PASSED**, exit `0`), `test_tokenize.exe` (**PASSED**, exit `0`), `test_diag.exe` (**PASSED**, exit `0`).
-- **Viva Summary**:
-  `ParseStatement` validates a tokenized line against all nine MiniLang **Statement** rules using a parallel keyword table (`MatchKeyword`) and shared `IsUserIdent` / `IsOperand` helpers so keywords cannot be misused as variable names. On any grammar mismatch, it calls `PrintDiagnostic` with the offending token's exact line and column before returning `STATUS_ERR_SYNTAX`.
+- **Viva Summary** (say it like this):
+  `ParseStatement` is the grammar checker: it takes one line's tokens and answers "what kind of statement is this, and is it written correctly?", writing the answer (`STMT_LET` … `STMT_READ`, or `STMT_NONE` for a blank/comment-only line) through a pointer. Three helpers do the small jobs: `MatchKeyword` compares a token's text (found via its offset into `srcBuf`) against the table of nine keywords and returns the matching statement kind, or `0` for an ordinary word; `IsUserIdent` checks a token is a word that is *not* a keyword, so keywords cannot be used as variable names; `IsOperand` checks a token is an integer or a usable name. The main procedure first handles the empty line, then requires token 0 to be a known keyword, then jumps to one shape-checker per statement kind. Each checker verifies the exact token count first (`let` needs 4 tokens, `print` needs 2, `end` needs 1), then the shape (`let` = name, `=`, integer; `if` = operand, comparison, operand). On any mismatch it calls `PrintDiagnostic` pointing at the offending token's own line and column, and returns `STATUS_ERR_SYNTAX (3)`. Note what it does *not* do: it only checks shape — whether a variable was declared (or declared twice) is the symbol-table stage, which is not built yet, and `main` does not call this chain yet either; Sessions 4–7 were proven with separate test programs.
 
 ---
 
@@ -187,5 +187,5 @@
   - `./test.sh` on 2026-12-21 (`MiniLang` bottle, CrossOver 26.3.0): **PASSED** (`2/2 tests passed`, exit `0`).
   - `./test.sh poc_print42` (filtered run): **PASSED** (`1/1 tests passed`, exit `0`).
   - Deliberate mismatch case: **detected as FAIL** with exit `1`.
-- **Viva Summary**:
-  `test.sh` wraps the existing Windows batch pipeline in a macOS test runner that discovers the CrossOver bottle, maps the repo to a Windows drive, and asserts compile/run behaviour from tiny declarative files in `tests/`. It works around two Wine behaviours: generated executables only show Irvine32 console output on a pseudo-terminal (`script`), and the background `wineserver` can hold shell pipes open, so output is captured via temp files and the bottle's wineserver is stopped on exit.
+- **Viva Summary** (say it like this):
+  Session 8 changed no compiler code — it is tooling so the tests can run on a Mac. `test.sh` finds CrossOver and the `MiniLang` bottle (a private fake-Windows folder with the MSVC tools and Irvine inside), then translates the Mac repo path into a Windows drive path like `y:\Documents\MiniLang`. Inside the bottle it runs the same Windows scripts as on a real PC — `crossover_env.bat` to point at the tools, then `build.bat` — and stops at once if the build fails. For each `tests/<name>.mini` it deletes any old `build/<name>.exe` first, then compiles with `compile.bat`. The verdict comes from a simple convention: if `tests/<name>.expected` exists, the test is positive — it must compile, run, and print exactly that output; if there is no `.expected` file, the test is negative — compilation must fail and leave no `.exe` behind. Two Wine quirks needed workarounds: generated programs only print when attached to a real terminal, so they are run under `script` (a fake terminal) and the output is cleaned of escape codes, carriage returns, and Irvine's leading `+` before comparing; and Wine's background `wineserver` can hang a shell pipe, so output goes to temp files and the wineserver is stopped on exit. Exit codes say which thing happened: `0` = build and all tests passed, `1` = a failure, `2` = setup problem (no CrossOver or bottle). Adding a test is just dropping a `.mini` file in `tests/` — plus a `.expected` if it should succeed. The Days 3–4 lexer/parser test harnesses are not in `tests/`, so this runner covers the Day 1–2 pipeline only.

@@ -4,21 +4,51 @@
 
 Every statement travels the same road. Status legend: **LIVE** = runs in `compiler.exe` today · **BUILT** = implemented and tested standalone, not wired into `main` yet · **TODO** = not built.
 
-| # | Stage | What goes in → what comes out | Status |
-| --- | --- | --- | --- |
-| 0 | `ParseCommandLine` (`utils.asm`) | command-line text → `inPath`, `outPath` | LIVE |
-| 1 | `ReadSourceFile` (`utils.asm`) | input file → `srcBuf` bytes + byte count | LIVE |
-| 2 | Line-split driver (future `main` loop) | `srcBuf` → one line at a time (`lineStartOff`, `lineLen`, `lineNum`) | TODO |
-| 3 | `TokenizeLine` + `ParseInteger` (`lexer.asm`) | one line → `TOKEN[]` (`kind`, `srcOffset`, `len`, `line`, `col`, `intVal`) | BUILT |
-| 4 | `ParseStatement` (`parser.asm`) | `TOKEN[]` → validated `STMT_*` kind, or a **Diagnostic** | BUILT |
-| 5 | Symbol resolution (`symbols.asm`) | name token → `pName = srcBuf + srcOffset`, `nameLen = len` → symbol ID (`let` adds via `AddSymbol`, others look up via `FindSymbol`) | BUILT |
-| 6 | IR append (future `ir.asm`) | validated statement + symbol IDs → one IR record (opcode, operands, line) | TODO |
-| 7 | Code generation (future `codegen.asm`) | IR record list → `.asm` text in `outBuf` (`var_<id>` declarations + instruction templates) | TODO |
-| 8 | `WriteOutputFile` (`utils.asm`) | `outBuf` → output `.asm` file (only after successful parse + codegen) | LIVE |
-| 9 | External tools via `compile.bat` / `test.sh` | `.asm` → `ml.exe` → `link.exe` → runnable `.exe` | LIVE |
+```text
+                        ┌─────────────────────────────────────────────┐
+                        │  terminal: compiler.exe in.mini out.asm     │
+                        └──────────────────┬──────────────────────────┘
+                                           ▼
+   0 ── ParseCommandLine ──► inPath / outPath                    [LIVE]
+                                           │
+                                           ▼
+   1 ── ReadSourceFile ──► srcBuf  (whole .mini file as bytes)   [LIVE]
+                                           │
+                                           ▼
+   2 ── line-split driver ──► one line at a time                 [TODO]
+        (lineStartOff, lineLen, lineNum — future main loop)
+                                           │
+                                           ▼
+   3 ── TokenizeLine (+ ParseInteger for numbers)               [BUILT]
+        one line ──► TOKEN[]  e.g. [let][total][=][0]
+                                           │
+                                           ▼
+   4 ── ParseStatement ──► validated STMT_*  (e.g. STMT_LET)     [BUILT]
+        └─ bad grammar ──► Diagnostic  file:line:col: error: …
+                                           │
+                                           ▼
+   5 ── symbol table ──► name slice ──► symbol ID               [BUILT]
+        pName = srcBuf + token.srcOffset ,  nameLen = token.len
+        let ──► AddSymbol(name)      others ──► FindSymbol(name)
+        e.g. "total" ──► ID 0        (names ↔ numbers dictionary)
+                                           │
+                                           ▼
+   6 ── IR append ──► one IR record per statement               [TODO]
+        e.g.  SET sym0, imm0
+                                           │
+                                           ▼
+   7 ── code generation ──► .asm text in outBuf                 [TODO]
+        e.g.  var_0 DWORD 0  +  mov var_0, 0
+                                           │
+                                           ▼
+   8 ── WriteOutputFile ──► out.asm on disk                     [LIVE]
+                                           │
+                                           ▼
+   9 ── compile.bat / test.sh:  ml.exe ──► link.exe ──► .exe    [LIVE]
 
-**Worked example — `let total = 0` through the chain:**
-text in file → (1) bytes in `srcBuf` → (3) tokens `[let][total][=][0]` → (4) `STMT_LET` → (5) slice `srcBuf+srcOffset, len=5` → ID 0 → (6) IR `SET sym0, imm0` → (7) `mov var_0, 0` in the `.asm`.
+   ┄┄ TODAY'S SHORTCUT: 1 ── CompilePrintLines (Day 2 PoC, print <int> only)
+        ─────────────────────────────────────────────► 8   (bypasses 2–7)
+```
 
 **Today's shortcut (the only LIVE path):** stages 2–7 do not run yet. `main` uses the Day 2 PoC `CompilePrintLines`, which scans `srcBuf` directly and only understands `print <integer>` lines. Stages 3–5 are proven separately; wiring 2 → 3 → 4 → 5 → 6 → 7 into `main` is the remaining integration work, in that order.
 

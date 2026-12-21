@@ -33,7 +33,7 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
         e.g. "total" ──► ID 0        (names ↔ numbers dictionary)
                                            │
                                            ▼
-   6 ── IR append ──► one IR record per statement               [TODO]
+   6 ── IR append ──► one IR record per statement               [BUILT]
         e.g.  SET sym0, imm0
                                            │
                                            ▼
@@ -59,6 +59,9 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
 - `STMT_<KIND>` — parser output kind for a validated line: `STMT_NONE` (blank/comment), `STMT_LET`, `STMT_SET`, `STMT_ADD`, `STMT_SUB`, `STMT_PRINT`, `STMT_IF`, `STMT_WHILE`, `STMT_END`, `STMT_READ`.
 - `TOK_<KIND>` — token kind from the lexer: `TOK_IDENT` (word — keyword or name, told apart later), `TOK_INT`, `TOK_ASSIGN` (`=`), `TOK_CMP` (`==`, `!=`, `<`, `<=`, `>`, `>=`).
 - `srcBuf` / `outBuf` — the two big buffers in `main`: source program bytes (64 KB) and emitted assembly text (128 KB).
+- `SET` / `ADD` / `SUB` / `PRINT` / `READ` / `LABEL` / `JMP` / `BR_FALSE` — the eight IR opcodes (`IR_SET=1` … `IR_BR_FALSE=8`). `BR_FALSE a, cmp, b, L_N` means "jump to `L_N` if `a cmp b` is false."
+- `IR_CMP_*` — comparison stored inside a `BR_FALSE` record: `IR_CMP_EQ=1` (`==`), `NE=2` (`!=`), `LT=3` (`<`), `LE=4` (`<=`), `GT=5` (`>`), `GE=6` (`>=`); `0` = no comparison. (Codegen later inverts these for the actual jump: `==`→`JNE`, `!=`→`JE`, `<`→`JGE`, `<=`→`JG`, `>`→`JLE`, `>=`→`JL`.)
+- `OPR_NONE` / `OPR_IMM` / `OPR_SYM` — operand kind tags (`0`/`1`/`2`) stored in every IR operand.
 
 **Today's shortcut (the only LIVE path):** stages 2–7 do not run yet. `main` uses the Day 2 PoC `CompilePrintLines`, which scans `srcBuf` directly and only understands `print <integer>` lines. Stages 3–5 are proven separately; wiring 2 → 3 → 4 → 5 → 6 → 7 into `main` is the remaining integration work, in that order.
 
@@ -277,3 +280,28 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
   - `./test.sh` regression: **PASSED** (`2/2 tests passed`, exit `0`; `build.bat` glob-assembles `symbols.asm` into `compiler.exe`).
 - **Viva Summary** (say it like this):
   The symbol table is the compiler's memory for variable names — a dictionary from name to number. `AddSymbol` writes a new name into the next free slot, copies its letters in, adds an ending null, and stamps it with the next ID number; if that name is already there, it refuses and says "duplicate." `FindSymbol` reads the dictionary back: it walks slot by slot comparing letters until the name matches exactly, then hands back that name's ID — or "not found" if the program uses a variable it never declared. These numbers are what IR will store instead of names, and what code generation later turns into `var_0`, `var_1`, and so on. Nothing calls this yet — like Days 3–4, it is built and proven on its own first; wiring it into the parser (so `let` declares and every other statement looks names up) is a later session.
+
+---
+
+## Session 10 (Day 5): IR Store (`ir.asm`)
+
+- **Date**: 2026-12-21
+- **Procedures**: `EmitIR` and `AllocLabel` in `MiniLang/ir.asm`, plus `OPERAND`/`IR` structs, opcode and comparison constants, `MAX_IR_RECORDS`, and prototypes in `MiniLang/common.inc`.
+- **Contract**:
+  - **Data**: `OPERAND` = `kind` (`OPR_NONE=0`, `OPR_IMM=1`, `OPR_SYM=2`) + `value` SDWORD = 8 bytes. `IR` record = `opcode` + operand A + operand B + `cmpKind` + `labelId` + `line` = 32 bytes. Store is caller-owned: an array of `MAX_IR_RECORDS (2048)` slots, a count DWORD, and a label-counter DWORD.
+  - **Opcodes**: `IR_SET=1`, `IR_ADD=2`, `IR_SUB=3`, `IR_PRINT=4`, `IR_READ=5`, `IR_LABEL=6`, `IR_JMP=7`, `IR_BR_FALSE=8`. Comparisons: `IR_CMP_NONE=0`, `EQ=1`, `NE=2`, `LT=3`, `LE=4`, `GT=5`, `GE=6`.
+  - **`EmitIR(pRec, pRecords, pCount)`**: copies the caller-built record verbatim into slot `[pCount]`, then increments count. Checks first (nothing copied on failure): opcode in `IR_SET..IR_BR_FALSE` and both operand kinds in `OPR_NONE..OPR_SYM`, else `STATUS_ERR_SYNTAX (3)`; count < 2048, else `STATUS_ERR_RANGE (4)`. Semantic/grammar validity is the caller's job (parser + symbol resolution build the record before calling).
+  - **`AllocLabel(pNextLabel, pOutLabel)`**: writes current counter to `[pOutLabel]`, increments it — IDs 0, 1, 2, …, never reused. Returns `STATUS_OK (0)`, or `STATUS_ERR_RANGE (4)` only if the counter wrapped to -1.
+  - **Calling convention**: `STDCALL`; `EmitIR` preserves ECX/EDX/ESI/EDI, `AllocLabel` preserves EDX. Neither prints.
+- **Changed / Added Lines**:
+  - `MiniLang/common.inc`: +`MAX_IR_RECORDS`, +operand-kind/opcode/comparison constants, +`OPERAND` and `IR` structs, +2 prototypes.
+  - `MiniLang/ir.asm`: new, ~85 lines including contract comments.
+- **Trace Summary**:
+  - Normal: record `SET sym0, imm10` (line 1) → OK, count 1, slot 0 fields read back identical; `ADD sym0, sym1` (line 3) → slot 1; `BR_FALSE imm5, GE, sym1, label 7` (line 9) → slot 2 with cmp/label/line intact.
+  - Invalid: opcode 99 → `STATUS_ERR_SYNTAX (3)`, count stays 3; operand kind 9 → syntax; count forced to 2048 → `STATUS_ERR_RANGE (4)`.
+  - Labels: `AllocLabel` → 0, then 1, counter ends at 2.
+- **Test Results**:
+  - `irtest.exe` harness (26 checks: three records read back field-by-field, bad opcode, bad operand kind, full store, label sequence): **PASSED** (exit `0`, mask `0`).
+  - `./test.sh` regression: **PASSED** (`2/2 tests passed`, exit `0`; `build.bat` glob-assembles `ir.asm` into `compiler.exe`).
+- **Viva Summary** (say it like this):
+  The IR store is a notebook of fixed-size instruction cards — 32 bytes each: what to do (opcode), operand A, operand B, a comparison or label if needed, and the source line it came from. Each operand is just two numbers: a kind tag (none, immediate number, or symbol) and a value (the literal, or the symbol-table ID). `EmitIR` is the hand that writes a card into the next slot — but only after checking the opcode and operand kinds make sense and the notebook (2048 cards) isn't full; if a check fails, nothing is written and the count doesn't move. `AllocLabel` is the label ticket machine for later `if`/`while` work: it hands out 0, 1, 2… and never hands out the same number twice. The parser doesn't write cards yet — that wiring, plus code generation reading the cards back into assembly, comes next.

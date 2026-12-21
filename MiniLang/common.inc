@@ -15,6 +15,7 @@ SRC_BUF_SIZE       EQU 65536    ; Max Source Program size (64 KB)
 OUT_BUF_SIZE       EQU 131072   ; Max Emitted Assembly size (128 KB)
 MAX_TOKENS_PER_LINE EQU 16      ; Max Tokens on a single source line
 MAX_SYMBOLS        EQU 256      ; Max declared variables (symbol table slots)
+MAX_IR_RECORDS     EQU 2048     ; Max IR records
 MAX_NAME_LEN       EQU 32       ; Symbol name bytes including null terminator
 
 ; --- Token Kinds ---
@@ -40,6 +41,47 @@ SYMBOL STRUCT
     id        DWORD ?                  ; Stable numeric ID (0-based)
 SYMBOL ENDS
 
+; --- Operand Kinds ---
+OPR_NONE           EQU 0        ; Operand slot unused
+OPR_IMM            EQU 1        ; Immediate: value is a signed literal
+OPR_SYM            EQU 2        ; Symbol: value is a symbol ID
+
+; --- IR Opcodes ---
+IR_NONE            EQU 0
+IR_SET             EQU 1        ; dst(A) = src(B)
+IR_ADD             EQU 2        ; dst(A) += src(B)
+IR_SUB             EQU 3        ; dst(A) -= src(B)
+IR_PRINT           EQU 4        ; print src(A)
+IR_READ            EQU 5        ; read into dst(A)
+IR_LABEL           EQU 6        ; define labelId as a jump target
+IR_JMP             EQU 7        ; unconditional jump to labelId
+IR_BR_FALSE        EQU 8        ; if !(A cmpKind B) jump to labelId
+
+; --- IR Comparison Kinds (for IR_BR_FALSE cmpKind) ---
+IR_CMP_NONE        EQU 0        ; No comparison field
+IR_CMP_EQ          EQU 1        ; ==
+IR_CMP_NE          EQU 2        ; !=
+IR_CMP_LT          EQU 3        ; <
+IR_CMP_LE          EQU 4        ; <=
+IR_CMP_GT          EQU 5        ; >
+IR_CMP_GE          EQU 6        ; >=
+
+; --- Operand Structure (8 bytes) ---
+OPERAND STRUCT
+    kind      DWORD ?           ; OPR_* constant
+    value     SDWORD ?          ; Literal value, or symbol ID
+OPERAND ENDS
+
+; --- IR Record Structure (32 bytes) ---
+IR STRUCT
+    opcode    DWORD ?           ; IR_* constant
+    a         OPERAND <>        ; Operand A (destination, or sole source)
+    b         OPERAND <>        ; Operand B (source)
+    cmpKind   DWORD ?           ; IR_CMP_* (BR_FALSE only, else IR_CMP_NONE)
+    labelId   DWORD ?           ; LABEL/JMP/BR_FALSE target label ID
+    line      DWORD ?           ; 1-based source line for diagnostics
+IR ENDS
+
 ; --- Statement Kinds ---
 STMT_NONE          EQU 0        ; Blank or comment-only line
 STMT_LET           EQU 1
@@ -62,3 +104,5 @@ PrintDiagnostic  PROTO pFile:PTR BYTE, line:DWORD, col:DWORD, pMsg:PTR BYTE
 ParseStatement   PROTO pFile:PTR BYTE, pSrc:PTR BYTE, pTokens:PTR TOKEN, tokCount:DWORD, pStmtKind:PTR DWORD
 AddSymbol        PROTO pName:PTR BYTE, nameLen:DWORD, pSymbols:PTR SYMBOL, pCount:PTR DWORD, pOutId:PTR DWORD
 FindSymbol       PROTO pName:PTR BYTE, nameLen:DWORD, pSymbols:PTR SYMBOL, symCount:DWORD, pOutId:PTR DWORD
+EmitIR           PROTO pRec:PTR IR, pRecords:PTR IR, pCount:PTR DWORD
+AllocLabel       PROTO pNextLabel:PTR DWORD, pOutLabel:PTR DWORD

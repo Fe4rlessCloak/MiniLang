@@ -1,7 +1,7 @@
 ; ============================================================================
 ; codegen.asm - x86 emitter: walk IR records, append MASM text to a buffer
-;   Arithmetic subset only this session: SET / ADD / SUB / PRINT / READ.
-;   LABEL / JMP / BR_FALSE templates arrive with the control-flow stage.
+;   All eight opcodes: SET / ADD / SUB / PRINT / READ plus the control-flow
+;   templates LABEL / JMP / BR_FALSE (BR_FALSE uses the inverse jump).
 ; ============================================================================
 INCLUDE Irvine32.inc
 INCLUDE common.inc
@@ -21,6 +21,16 @@ cgStoreEax BYTE ", eax", 13, 10, 0
 cgCrlf     BYTE 13, 10, 0
 cgPrint    BYTE "    call WriteInt", 13, 10, "    call Crlf", 13, 10, 0
 cgRead     BYTE "    call ReadInt", 13, 10, "    mov ", 0
+cgLabelPre BYTE "L_", 0
+cgColon    BYTE ":", 13, 10, 0
+cgJmpPre   BYTE "    jmp L_", 0
+cgCmpPre   BYTE "    cmp eax, ", 0
+cgJmpE     BYTE "    je L_", 0
+cgJmpNe    BYTE "    jne L_", 0
+cgJmpL     BYTE "    jl L_", 0
+cgJmpLe    BYTE "    jle L_", 0
+cgJmpG     BYTE "    jg L_", 0
+cgJmpGe    BYTE "    jge L_", 0
 cgFooter   BYTE "    exit", 13, 10, "main ENDP", 13, 10, "END main", 13, 10, 0
 
 .code
@@ -181,7 +191,7 @@ EmitOperand ENDP
 ; GenerateCode
 ;   Resets *[pOutLen] to 0, then appends to pOutBuf: program header,
 ;   .data declarations var_0..var_<symCount-1>, .code/main PROC, one
-;   template per IR record (SET/ADD/SUB/PRINT/READ), and the footer.
+;   template per IR record (all eight opcodes), and the footer.
 ;   Destinations of SET/ADD/SUB/READ must be OPR_SYM operands.
 ;   Returns STATUS_OK, STATUS_ERR_SYNTAX (unknown opcode, bad operand
 ;   kind, or non-symbol destination), or STATUS_ERR_RANGE (out of space).
@@ -195,6 +205,7 @@ GenerateCode PROC USES ebx ecx edx esi edi,
     LOCAL opB:PTR OPERAND
     LOCAL opStr:PTR BYTE
     LOCAL curId:DWORD
+    LOCAL lblVal:DWORD
 
     mov edx, pOutLen
     mov DWORD PTR [edx], 0
@@ -249,7 +260,13 @@ rec_loop:
     je do_print
     cmp eax, IR_READ
     je do_read
-    mov eax, STATUS_ERR_SYNTAX      ; Jumps/labels: later session
+    cmp eax, IR_LABEL
+    je do_label
+    cmp eax, IR_JMP
+    je do_jmp
+    cmp eax, IR_BR_FALSE
+    je do_brfalse
+    mov eax, STATUS_ERR_SYNTAX      ; Unknown opcode
     ret
 
 do_set:
@@ -362,6 +379,104 @@ do_read:
     cmp eax, STATUS_OK
     jne gen_fail
     INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgStoreEax
+    cmp eax, STATUS_OK
+    jne gen_fail
+    jmp rec_next
+
+do_label:
+    ; "L_<id>:" - a jump target landing spot, on its own line
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgLabelPre
+    cmp eax, STATUS_OK
+    jne gen_fail
+    mov eax, (IR PTR [esi]).labelId
+    mov lblVal, eax
+    INVOKE AppendOutUInt, pOutBuf, pOutLen, lblVal
+    cmp eax, STATUS_OK
+    jne gen_fail
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgColon
+    cmp eax, STATUS_OK
+    jne gen_fail
+    jmp rec_next
+
+do_jmp:
+    ; "    jmp L_<id>" - unconditional jump (while loop-back edge)
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgJmpPre
+    cmp eax, STATUS_OK
+    jne gen_fail
+    mov eax, (IR PTR [esi]).labelId
+    mov lblVal, eax
+    INVOKE AppendOutUInt, pOutBuf, pOutLen, lblVal
+    cmp eax, STATUS_OK
+    jne gen_fail
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgCrlf
+    cmp eax, STATUS_OK
+    jne gen_fail
+    jmp rec_next
+
+do_brfalse:
+    ; mov eax, A / cmp eax, B / <inverse jump> L_<id>
+    ; "jump if the comparison is FALSE" = jump on the negated condition:
+    ;   EQ->jne  NE->je  LT->jge  LE->jg  GT->jle  GE->jl
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgMovEax
+    cmp eax, STATUS_OK
+    jne gen_fail
+    INVOKE EmitOperand, pOutBuf, pOutLen, opA
+    cmp eax, STATUS_OK
+    jne gen_fail
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgCrlf
+    cmp eax, STATUS_OK
+    jne gen_fail
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgCmpPre
+    cmp eax, STATUS_OK
+    jne gen_fail
+    INVOKE EmitOperand, pOutBuf, pOutLen, opB
+    cmp eax, STATUS_OK
+    jne gen_fail
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgCrlf
+    cmp eax, STATUS_OK
+    jne gen_fail
+    mov eax, (IR PTR [esi]).cmpKind
+    cmp eax, IR_CMP_EQ
+    je sel_ne
+    cmp eax, IR_CMP_NE
+    je sel_e
+    cmp eax, IR_CMP_LT
+    je sel_ge
+    cmp eax, IR_CMP_LE
+    je sel_g
+    cmp eax, IR_CMP_GT
+    je sel_le
+    cmp eax, IR_CMP_GE
+    je sel_l
+    jmp gen_syntax                  ; IR_CMP_NONE / garbage on a branch
+sel_ne:
+    lea edx, cgJmpNe
+    jmp sel_done
+sel_e:
+    lea edx, cgJmpE
+    jmp sel_done
+sel_ge:
+    lea edx, cgJmpGe
+    jmp sel_done
+sel_g:
+    lea edx, cgJmpG
+    jmp sel_done
+sel_le:
+    lea edx, cgJmpLe
+    jmp sel_done
+sel_l:
+    lea edx, cgJmpL
+sel_done:
+    mov opStr, edx                          ; Mnemonic already ends in "L_"
+    INVOKE AppendOutStr, pOutBuf, pOutLen, opStr
+    cmp eax, STATUS_OK
+    jne gen_fail
+    mov eax, (IR PTR [esi]).labelId
+    mov lblVal, eax
+    INVOKE AppendOutUInt, pOutBuf, pOutLen, lblVal
+    cmp eax, STATUS_OK
+    jne gen_fail
+    INVOKE AppendOutStr, pOutBuf, pOutLen, ADDR cgCrlf
     cmp eax, STATUS_OK
     jne gen_fail
     jmp rec_next

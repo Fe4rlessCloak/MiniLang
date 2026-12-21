@@ -1,0 +1,13 @@
+; Nested loops: outer runs 2 times, inner 3 times -> count = 6
+let i = 0
+let j = 0
+let count = 0
+while i < 2
+  set j 0
+  while j < 3
+    add count 1
+    add j 1
+  end
+  add i 1
+end
+print count

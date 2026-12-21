@@ -16,6 +16,7 @@ OUT_BUF_SIZE       EQU 131072   ; Max Emitted Assembly size (128 KB)
 MAX_TOKENS_PER_LINE EQU 16      ; Max Tokens on a single source line
 MAX_SYMBOLS        EQU 256      ; Max declared variables (symbol table slots)
 MAX_IR_RECORDS     EQU 2048     ; Max IR records
+MAX_BLOCK_DEPTH    EQU 32       ; Max nested if/while blocks
 MAX_NAME_LEN       EQU 32       ; Symbol name bytes including null terminator
 
 ; --- Token Kinds ---

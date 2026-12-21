@@ -15,29 +15,29 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
    1 ── ReadSourceFile ──► srcBuf  (whole .mini file as bytes)   [LIVE]
                                            │
                                            ▼
-   2 ── line-split driver ──► one line at a time                 [TODO]
+   2 ── line-split driver ──► one line at a time                 [LIVE]
         (lineStartOff, lineLen, lineNum — future main loop)
                                            │
                                            ▼
-   3 ── TokenizeLine (+ ParseInteger for numbers)               [BUILT]
+   3 ── TokenizeLine (+ ParseInteger for numbers)               [LIVE]
         one line ──► TOKEN[]  e.g. [let][total][=][0]
                                            │
                                            ▼
-   4 ── ParseStatement ──► validated STMT_*  (e.g. STMT_LET)     [BUILT]
+   4 ── ParseStatement ──► validated STMT_*  (e.g. STMT_LET)     [LIVE]
         └─ bad grammar ──► Diagnostic  file:line:col: error: …
                                            │
                                            ▼
-   5 ── symbol table ──► name slice ──► symbol ID               [BUILT]
+   5 ── symbol table ──► name slice ──► symbol ID               [LIVE]
         pName = srcBuf + token.srcOffset ,  nameLen = token.len
         let ──► AddSymbol(name)      others ──► FindSymbol(name)
         e.g. "total" ──► ID 0        (names ↔ numbers dictionary)
                                            │
                                            ▼
-   6 ── IR append ──► one IR record per statement               [BUILT]
+   6 ── IR append ──► one IR record per statement               [LIVE]
         e.g.  SET sym0, imm0
                                            │
                                            ▼
-   7 ── code generation ──► .asm text in outBuf                 [BUILT]
+   7 ── code generation ──► .asm text in outBuf                 [LIVE]
         e.g.  var_0 DWORD 0  +  mov var_0, 0
                                            │
                                            ▼
@@ -46,8 +46,10 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
                                            ▼
    9 ── compile.bat / test.sh:  ml.exe ──► link.exe ──► .exe    [LIVE]
 
-   ┄┄ TODAY'S SHORTCUT: 1 ── CompilePrintLines (Day 2 PoC, print <int> only)
-        ─────────────────────────────────────────────► 8   (bypasses 2–7)
+   ┄┄ Former shortcut (Day 2 PoC CompilePrintLines, print <int> only) retired
+        from main in Session 12 — stages 2–7 now run for let/set/add/sub/print/read.
+        if/while/end still stop at stage 5 with "control flow not yet supported"
+        (Session 13). CompilePrintLines remains in main.asm, uncalled, pending cleanup.
 ```
 
 **Shorthand legend** (what the abbreviations in this diagram and the session notes mean — keep adding new ones here):
@@ -331,3 +333,28 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
   - `./test.sh` regression: **PASSED** (`2/2 tests passed`, exit `0`; `build.bat` glob-assembles `codegen.asm` into `compiler.exe`).
 - **Viva Summary** (say it like this):
   Code generation is the reader of the IR notebook. `GenerateCode` starts with a fresh output buffer, writes the `.data` section by asking the symbol table how many variables exist, then walks the IR cards one by one. For each card it picks a fixed assembly template based on the opcode — a `SET` with a number becomes one `mov`, a `SET` from another variable goes through `EAX`, `ADD` and `SUB` load, operate, and store back, `PRINT` loads and calls `WriteInt`. Operands become text here for the first time: symbol ID 0 prints as `var_0`, immediates print as signed decimal, handled digit by digit. Every append checks the 128 KB buffer limit first, and anything this session doesn't know yet — jumps and labels — is rejected with a syntax status instead of being silently dropped. Nothing calls it yet: the last big piece is the driver in `main` that runs every statement through tokenize, validate, resolve, emit, and generate, replacing the Day 2 shortcut.
+
+---
+
+## Session 12 (Days 6–7): Wiring — Driver + Statement→IR Glue, Arithmetic MVP (`parser.asm` + `main.asm`)
+
+- **Date**: 2026-12-21
+- **Procedures**: `CompileProgram` (line-split driver), `TranslateStatement` (statement → IR record), `ResolveOperand`, `TokenSlice`, `DiagAtToken` — all in `MiniLang/parser.asm`; `main.asm` now owns the symbol table, IR list, and token array and calls `CompileProgram` → `GenerateCode` → `WriteOutputFile`.
+- **Contract**:
+  - **`CompileProgram(pFile, pSrc, pSymbols, pSymCount, pRecords, pIRCount, pTokens)`**: splits the null-terminated source into lines (LF endings, CRLF with the CR excluded, final line without newline), tracks 1-based line numbers, and per line runs `TokenizeLine` → `ParseStatement` → `TranslateStatement`. First failure stops the compile with a **Diagnostic** already printed (lexer failures are reported by the driver at that line, column 1, as "invalid token" or "integer out of range"). Returns `STATUS_OK (0)` only if every line translated.
+  - **`TranslateStatement`**: `STMT_NONE` emits nothing. `let` → `AddSymbol` on token 1's slice (`srcBuf+srcOffset`, `len`), record `SET sym<new> , imm<tok3.intVal>`. `set/add/sub` → `ResolveOperand` on destination (must resolve to a symbol) and source (immediate or symbol), record `SET/ADD/SUB`. `print` → `PRINT operand`. `read` → `READ sym`. Each record carries the statement's source line and is filed via `EmitIR` (capacity checked there). Duplicate declaration → Diagnostic "variable already declared" at token 1, returns `STATUS_ERR_SYNTAX (3)`; undeclared name → "undeclared variable" at the offending token, returns 3; full symbol/IR tables → Diagnostic + `STATUS_ERR_RANGE (4)`. `if/while/end` → Diagnostic "control flow not yet supported" at token 0, returns 3 (Session 13).
+  - **`main` flow**: `ParseCommandLine` → `ReadSourceFile` → `CompileProgram` (failure exits with its status code; diagnostic already on stderr) → `GenerateCode` (failure prints "error: output buffer full") → `WriteOutputFile`. `CompilePrintLines`/`AppendStr` are no longer called (dead code removal in cleanup).
+  - **Calling convention**: `STDCALL` throughout; new procedures preserve the registers they use via `USES`.
+- **Changed / Added Lines**:
+  - `MiniLang/parser.asm`: +7 diagnostic strings, +5 procedures (`DiagAtToken`, `TokenSlice`, `ResolveOperand`, `TranslateStatement`, `CompileProgram`).
+  - `MiniLang/main.asm`: +`errRangeMsg`, +owned `symTable`/`irTable`/`tokenArr`/`symCount`/`irCount`, compile step rewired to `CompileProgram` → `GenerateCode`.
+  - `MiniLang/common.inc`: +`CompileProgram` prototype.
+  - `tests/`: +`arith.mini/.expected` (→ `30`), +`setcopy.mini/.expected` (→ `15`), +`undeclared.mini`, +`dup.mini` (negative fixtures, no `.expected`).
+- **Trace Summary**:
+  - Normal (`arith.mini`): line 1 `let x = 10` → tokens → `STMT_LET` → `AddSymbol("x")`=0 → `SET sym0,imm10`; line 2 `let y = 20` → ID 1 → `SET sym1,imm20`; line 3 `add x y` → `FindSymbol` x=0, y=1 → `ADD sym0,sym1`; line 4 `print x` → `PRINT sym0`. `GenerateCode` emitted `var_0/var_1` + `mov var_0, 10` / `mov var_1, 20` / `mov eax, var_0` + `add eax, var_1` + `mov var_0, eax` / print sequence — verified by inspecting the generated `.asm`.
+  - Invalid: `dup.mini` → `tests\dup.mini:3:5: error: variable already declared`, exit `3`; `undeclared.mini` (`print missing`, line 2) → `tests\undeclared.mini:2:7: error: undeclared variable`, exit `3`. No output file is written on either failure (compile step precedes `WriteOutputFile`).
+  - Bug avoided by Session 9 lesson: `[pSymCount]` passed to nested `INVOKE`s would hand over the count's *address* — counts are loaded through a local (`curSymCount`) first.
+- **Test Results**:
+  - `./test.sh` full suite: **PASSED** (`6/6 tests passed`, exit `0`): `poc_print42` and `poc_invalid` still pass through the new pipeline; `arith` → `30`; `setcopy` → `15`; `undeclared` and `dup` rejected with no `.exe`.
+- **Viva Summary** (say it like this):
+  Session 12 connected the whole chain. `main` now owns the symbol table, the IR list, and a token array, and runs one driver per program: the driver splits the source file into lines, tokenizes each line, asks the parser whether the shape is legal, and then translates it — `let` registers the new name and records a `SET` with the next ID, other statements look their names up and record `SET`/`ADD`/`SUB`/`PRINT`/`READ` with symbol IDs or immediate values. Any failure along the way — bad token, bad grammar, duplicate declaration, undeclared variable — prints a `file:line:col: error:` diagnostic pointing at the exact token and stops the compile before any output file exists. When every line is translated, the code generator turns the IR list into assembly text and that is written out. The proof is that real programs now run end-to-end: `let x = 10`, `let y = 20`, `add x y`, `print x` prints `30`, and both kinds of wrong programs — using a variable that doesn't exist, and declaring one twice — are rejected with the right message at the right place. The only statements still turned away are `if`, `while`, and `end`, which validate but are rejected as "not yet supported" until the control-flow session.

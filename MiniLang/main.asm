@@ -5,6 +5,7 @@ INCLUDE common.inc
 errArgsMsg   BYTE "Usage: compiler.exe <input.mini> <output.asm>", 0
 errIoMsg     BYTE "error: file I/O failed", 0
 errSyntaxMsg BYTE "error: expected 'print <integer>'", 0
+errRangeMsg  BYTE "error: output buffer full", 0
 
 asmHeader    BYTE "INCLUDE Irvine32.inc", 13, 10, ".code", 13, 10, "main PROC", 13, 10, 0
 asmMovEax    BYTE "    mov eax, ", 0
@@ -19,6 +20,13 @@ srcBuf       BYTE SRC_BUF_SIZE DUP(?)
 outBuf       BYTE OUT_BUF_SIZE DUP(?)
 bytesRead    DWORD ?
 outLen       DWORD ?
+
+.data
+symCount     DWORD 0
+irCount      DWORD 0
+symTable     SYMBOL MAX_SYMBOLS DUP( < > )
+irTable      IR MAX_IR_RECORDS DUP( < > )
+tokenArr     TOKEN MAX_TOKENS_PER_LINE DUP( < > )
 
 .code
 
@@ -209,10 +217,17 @@ read_src:
     jmp print_err
 
 compile_src:
-    INVOKE CompilePrintLines
+    INVOKE CompileProgram, ADDR inPath, ADDR srcBuf, ADDR symTable, ADDR symCount, ADDR irTable, ADDR irCount, ADDR tokenArr
+    cmp eax, STATUS_OK
+    je gen_src
+    push eax
+    call ExitProcess
+
+gen_src:
+    INVOKE GenerateCode, ADDR outBuf, ADDR outLen, ADDR irTable, irCount, symCount
     cmp eax, STATUS_OK
     je write_out
-    mov edx, OFFSET errSyntaxMsg
+    mov edx, OFFSET errRangeMsg
     jmp print_err
 
 write_out:

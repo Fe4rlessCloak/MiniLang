@@ -1,0 +1,8 @@
+; Sum loop: 1 + 2 + 3 + 4 + 5 = 15
+let i = 1
+let sum = 0
+while i <= 5
+  add sum i
+  add i 1
+end
+print sum

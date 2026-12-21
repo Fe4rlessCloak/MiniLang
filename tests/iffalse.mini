@@ -1,0 +1,6 @@
+; Condition false (3 > 5): body skipped, prints only 0
+let x = 3
+if x > 5
+  print 1
+end
+print 0

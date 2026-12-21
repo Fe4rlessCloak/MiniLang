@@ -47,9 +47,10 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
    9 ── compile.bat / test.sh:  ml.exe ──► link.exe ──► .exe    [LIVE]
 
    ┄┄ Former shortcut (Day 2 PoC CompilePrintLines, print <int> only) retired
-        from main in Session 12 — stages 2–7 now run for let/set/add/sub/print/read.
-        if/while/end still stop at stage 5 with "control flow not yet supported"
-        (Session 13). CompilePrintLines remains in main.asm, uncalled, pending cleanup.
+        from main in Session 12 — stages 2–7 now run for every statement kind.
+        Control flow (Session 13): if/while/end translate via a block stack to
+        LABEL / BR_FALSE / JMP records, emitted by the stage-7 jump templates.
+        CompilePrintLines remains in main.asm, uncalled, pending cleanup.
 ```
 
 **Shorthand legend** (what the abbreviations in this diagram and the session notes mean — keep adding new ones here):
@@ -65,7 +66,7 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
 - `IR_CMP_*` — comparison stored inside a `BR_FALSE` record: `IR_CMP_EQ=1` (`==`), `NE=2` (`!=`), `LT=3` (`<`), `LE=4` (`<=`), `GT=5` (`>`), `GE=6` (`>=`); `0` = no comparison. (Codegen later inverts these for the actual jump: `==`→`JNE`, `!=`→`JE`, `<`→`JGE`, `<=`→`JG`, `>`→`JLE`, `>=`→`JL`.)
 - `OPR_NONE` / `OPR_IMM` / `OPR_SYM` — operand kind tags (`0`/`1`/`2`) stored in every IR operand.
 
-**Today's shortcut (the only LIVE path):** stages 2–7 do not run yet. `main` uses the Day 2 PoC `CompilePrintLines`, which scans `srcBuf` directly and only understands `print <integer>` lines. Stages 3–5 are proven separately; wiring 2 → 3 → 4 → 5 → 6 → 7 into `main` is the remaining integration work, in that order.
+**Live status (Session 13):** every stage above runs in `compiler.exe` for all statement kinds — arithmetic *and* control flow. The Day 2 `CompilePrintLines` shortcut is retired from `main` (still present in `main.asm`, uncalled, pending cleanup). The remaining work is the architecture walkthrough plus final cleanup/hardening, not new wiring.
 
 ---
 
@@ -358,3 +359,30 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
   - `./test.sh` full suite: **PASSED** (`6/6 tests passed`, exit `0`): `poc_print42` and `poc_invalid` still pass through the new pipeline; `arith` → `30`; `setcopy` → `15`; `undeclared` and `dup` rejected with no `.exe`.
 - **Viva Summary** (say it like this):
   Session 12 connected the whole chain. `main` now owns the symbol table, the IR list, and a token array, and runs one driver per program: the driver splits the source file into lines, tokenizes each line, asks the parser whether the shape is legal, and then translates it — `let` registers the new name and records a `SET` with the next ID, other statements look their names up and record `SET`/`ADD`/`SUB`/`PRINT`/`READ` with symbol IDs or immediate values. Any failure along the way — bad token, bad grammar, duplicate declaration, undeclared variable — prints a `file:line:col: error:` diagnostic pointing at the exact token and stops the compile before any output file exists. When every line is translated, the code generator turns the IR list into assembly text and that is written out. The proof is that real programs now run end-to-end: `let x = 10`, `let y = 20`, `add x y`, `print x` prints `30`, and both kinds of wrong programs — using a variable that doesn't exist, and declaring one twice — are rejected with the right message at the right place. The only statements still turned away are `if`, `while`, and `end`, which validate but are rejected as "not yet supported" until the control-flow session.
+
+---
+
+## Session 13 (Days 8–9): Control Flow — Block Stack, LABEL/JMP/BR_FALSE (`parser.asm` + `codegen.asm`)
+
+- **Date**: 2026-12-21
+- **Procedures**: no new procedures — `TranslateStatement` gains the `STMT_IF`/`STMT_WHILE`/`STMT_END` cases, `CompileProgram` gains the reset + unclosed-block check, and `GenerateCode` gains the `LABEL`/`JMP`/`BR_FALSE` templates. New file-scope state in `parser.asm`: `cfKinds[]`, `cfStart[]`, `cfEnd[]` (parallel stacks, `MAX_BLOCK_DEPTH = 32`), `cfDepth`, `cfNextLabel`.
+- **Contract**:
+  - **`if a cmp b`** (tokens `[kw][a][cmp][b]`): resolve `a`/`b` via `ResolveOperand`, derive `cmpKind` from the cmp token's **text** (`srcOffset`/`len` slice: len 1 → `<`=`LT`, `>`=`GT`; len 2 first byte `=`/`!`/`<`/`>` → `EQ`/`NE`/`LE`/`GE` — the lexer stores no comparison value in `intVal`), allocate `endLabel` via `AllocLabel`, push `(IF, 0, endLabel)`, emit `BR_FALSE a, cmpKind, b → endLabel`.
+  - **`while a cmp b`**: allocate `startLabel` and `endLabel`, push `(WHILE, startLabel, endLabel)`, emit `LABEL startLabel` then the same `BR_FALSE → endLabel`.
+  - **`end`**: pop entry `i = cfDepth-1`. WHILE → emit `JMP startLabel` then `LABEL endLabel`; IF → emit `LABEL endLabel` only. Empty stack → Diagnostic "unmatched end" at the `end` token, returns `STATUS_ERR_SYNTAX (3)`. Push at depth 32 → Diagnostic "blocks nested too deeply", returns `STATUS_ERR_RANGE (4)`.
+  - **`CompileProgram`**: resets `cfDepth = 0` and `cfNextLabel = 0` at start (fresh label IDs `L_0, L_1, …` per compile); at end-of-file, `cfDepth != 0` → Diagnostic "unclosed block: missing end" at `(lineNum, 1)`, returns 3, no output written.
+  - **Codegen**: `LABEL` → `L_<id>:` line; `JMP` → `    jmp L_<id>`; `BR_FALSE` → `mov eax, A` / `cmp eax, B` / **inverse** jump `L_<id>` (`EQ`→`JNE`, `NE`→`JE`, `LT`→`JGE`, `LE`→`JG`, `GT`→`JLE`, `GE`→`JL` — jump *out* when the condition is false). Bad/absent `cmpKind` on a branch → `STATUS_ERR_SYNTAX`.
+  - **Safety note**: stack push/pop happens before record emission; an `EmitIR` failure (full IR store) aborts the whole compile in `CompileProgram`, so stack state after a failure is never used.
+- **Changed / Added Lines**:
+  - `MiniLang/parser.asm`: +3 diagnostics (replacing `errNoControl`), +block-stack/label state, `tr_cond` + `tr_endblk` translation blocks, `tr_emit_fail` tail shared by multi-record statements, `CompileProgram` reset + EOF depth check.
+  - `MiniLang/codegen.asm`: +9 jump/label text constants, dispatch for `IR_LABEL`/`IR_JMP`/`IR_BR_FALSE`, three new templates (`do_label`, `do_jmp`, `do_brfalse`).
+  - `MiniLang/common.inc`: +`MAX_BLOCK_DEPTH EQU 32`.
+  - `tests/`: +`loop.mini/.expected` (sum → `15`), +`iftrue.mini/.expected` (`1`,`0`), +`iffalse.mini/.expected` (`0`), +`nested.mini/.expected` (count → `6`), +`unmatched_end.mini`, +`unclosed.mini` (negative fixtures).
+- **Trace Summary**:
+  - Normal (`loop.mini`): `while i <= 5` → allocate `L_0` (start) + `L_1` (end), push, emit `LABEL L_0`, `BR_FALSE sym0, LE, imm5 → L_1`; body records; `end` pops WHILE → `JMP L_0`, `LABEL L_1`. Generated asm verified by inspection: `L_0:` / `mov eax, var_0` / `cmp eax, 5` / `jg L_1` (inverse of `<=`) / body / `jmp L_0` / `L_1:`.
+  - Invalid: `unmatched_end.mini` (`end` on line 3, empty stack) → `tests\unmatched_end.mini:3:1: error: unmatched end`, exit `3`; `unclosed.mini` (EOF inside `while`, reported at line 6) → `error: unclosed block: missing end`, exit `3`. Neither produces an `.exe`.
+  - Bug found & fixed during testing: first run emitted `jne L_L_1` — the jump-mnemonic strings already end in `L_`, and `do_brfalse` appended the label prefix again (MASM `A2006: undefined symbol: L_L_1`). Removed the duplicate append; all tests then passed.
+- **Test Results**:
+  - `./test.sh` full suite: **PASSED** (`12/12 tests passed`, exit `0`): `loop` → `15`, `iftrue` → `1`/`0`, `iffalse` → `0`, `nested` → `6`, `unmatched_end`/`unclosed` rejected; all Session 12 arithmetic tests still pass.
+- **Viva Summary** (say it like this):
+  Session 13 added control flow using the same road as everything else — no new pipeline stage. When the translator meets `if` or `while`, it resolves the two operands, reads the comparison operator's text to get a comparison kind, asks `AllocLabel` for fresh label numbers, and pushes an entry onto a block stack that remembers what kind of block is open and where it starts and ends. An `if` becomes a single branch-if-false record aimed at its end label; a `while` additionally emits a label at the top so the body can jump back to it. An `end` pops the stack: for a loop it emits a jump back to the start label plus the end label, for an `if` just the end label — which is why nesting works, because the stack always knows the innermost open block. The code generator turns branch-if-false into a compare plus the *inverse* jump — condition `<=` exits on `jg`, because we only fall through into the body when the condition is true. Bad structure is caught at translation time: an `end` with nothing open is "unmatched end" at that line, and reaching end-of-file with the stack non-empty is "unclosed block". The proof: the sum loop `while i <= 5` prints `15` with exactly the label-and-jump shape you'd expect, both directions of `if` behave correctly, and nested loops count to `6`.

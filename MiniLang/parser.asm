@@ -37,7 +37,19 @@ errTooManySym    BYTE "too many variables", 0
 errTooManyIR     BYTE "too many statements", 0
 errBadToken      BYTE "invalid token", 0
 errIntRange      BYTE "integer out of range", 0
-errNoControl     BYTE "control flow not yet supported", 0
+errUnmatchedEnd  BYTE "unmatched end", 0
+errUnclosedBlock BYTE "unclosed block: missing end", 0
+errTooDeep       BYTE "blocks nested too deeply", 0
+
+; Control-flow state for one compile (parser glue owns these; CompileProgram
+; resets cfDepth/cfNextLabel at the start of every compile):
+;   cfKinds[i] entry kind (STMT_IF / STMT_WHILE), cfStart[i] = loop-start
+;   label (while only), cfEnd[i] = exit label both kinds jump/fall to.
+cfKinds      DWORD MAX_BLOCK_DEPTH DUP(?)
+cfStart      DWORD MAX_BLOCK_DEPTH DUP(?)
+cfEnd        DWORD MAX_BLOCK_DEPTH DUP(?)
+cfDepth      DWORD 0
+cfNextLabel  DWORD 0
 
 .code
 
@@ -354,7 +366,10 @@ ResolveOperand ENDP
 ;   record via the symbol table and EmitIR. Symbol errors print a
 ;   Diagnostic at the offending token and return STATUS_ERR_SYNTAX
 ;   (range errors return STATUS_ERR_RANGE). STMT_NONE emits nothing.
-;   IF/WHILE/END are rejected here until the control-flow session.
+;   IF -> BR_FALSE + push(IF, -, endLabel). WHILE -> LABEL start,
+;   BR_FALSE, push(WHILE, startLabel, endLabel). END -> pop, then
+;   WHILE: JMP start + LABEL end; IF: LABEL end. Stack errors
+;   (unmatched END, nesting > MAX_BLOCK_DEPTH) diagnose here.
 ; ----------------------------------------------------------------------------
 TranslateStatement PROC USES ebx ecx edx esi edi,
     pFile:PTR BYTE, pSrc:PTR BYTE, pTokens:PTR TOKEN,
@@ -371,6 +386,11 @@ TranslateStatement PROC USES ebx ecx edx esi edi,
     LOCAL opSrc:OPERAND
     LOCAL curSymCount:DWORD
     LOCAL errCode:DWORD
+    LOCAL cmpKindVal:DWORD
+    LOCAL lblStart:DWORD
+    LOCAL lblEnd:DWORD
+    LOCAL blkKind:DWORD
+    LOCAL blkIdx:DWORD
 
     cmp stmtKind, STMT_NONE
     je tr_ok
@@ -404,7 +424,11 @@ TranslateStatement PROC USES ebx ecx edx esi edi,
     je tr_print
     cmp stmtKind, STMT_READ
     je tr_read
-    jmp tr_unsupported              ; IF / WHILE / END for now
+    cmp stmtKind, STMT_IF
+    je tr_cond
+    cmp stmtKind, STMT_WHILE
+    je tr_cond
+    jmp tr_endblk                   ; STMT_END is the only kind left
 
 tr_let:
     INVOKE TokenSlice, pSrc, tok1, ADDR namePtr, ADDR sliceLen
@@ -518,16 +542,195 @@ tr_read_ok:
     rep movsb
     jmp tr_emit
 
-tr_unsupported:
-    mov edx, pTokens
-    INVOKE DiagAtToken, pFile, edx, ADDR errNoControl
+; --- IF / WHILE: tokens are [kw][a][cmp][b] -------------------------------
+; Resolve A (tok1) and B (tok3) like any operand, derive the IR_CMP_* kind
+; from the cmp token's text (the lexer stores no comparison value), then:
+; WHILE first emits LABEL start; both emit BR_FALSE -> endLabel last.
+; The stack push happens before emission: an EmitIR failure aborts the
+; whole compile (CompileProgram stops), so no stale stack state survives.
+tr_cond:
+    mov edx, pSymCount
+    mov eax, [edx]
+    mov curSymCount, eax
+    INVOKE ResolveOperand, pSrc, tok1, pSymbols, curSymCount, ADDR opDst
+    cmp eax, STATUS_OK
+    je tr_cond_a
+    INVOKE DiagAtToken, pFile, tok1, ADDR errUndeclared
     mov eax, STATUS_ERR_SYNTAX
     ret
+tr_cond_a:
+    mov edx, pSymCount
+    mov eax, [edx]
+    mov curSymCount, eax
+    INVOKE ResolveOperand, pSrc, tok3, pSymbols, curSymCount, ADDR opSrc
+    cmp eax, STATUS_OK
+    je tr_cond_b
+    INVOKE DiagAtToken, pFile, tok3, ADDR errUndeclared
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+tr_cond_b:
+    ; cmpKind from tok2 text: len 1 -> "<" LT / ">" GT;
+    ; len 2 -> "==" EQ / "!=" NE / "<=" LE / ">=" GE (first byte decides)
+    mov edx, tok2
+    mov esi, pSrc
+    add esi, (TOKEN PTR [edx]).srcOffset     ; ESI = &cmp operator text
+    cmp (TOKEN PTR [edx]).len, 1
+    je cmp_kind_one
+    mov al, BYTE PTR [esi]
+    cmp al, '='
+    je cmp_kind_eq
+    cmp al, '!'
+    je cmp_kind_ne
+    cmp al, '<'
+    je cmp_kind_le
+    mov cmpKindVal, IR_CMP_GE
+    jmp cmp_kind_done
+cmp_kind_eq:
+    mov cmpKindVal, IR_CMP_EQ
+    jmp cmp_kind_done
+cmp_kind_ne:
+    mov cmpKindVal, IR_CMP_NE
+    jmp cmp_kind_done
+cmp_kind_le:
+    mov cmpKindVal, IR_CMP_LE
+    jmp cmp_kind_done
+cmp_kind_one:
+    cmp BYTE PTR [esi], '<'
+    je cmp_kind_lt
+    mov cmpKindVal, IR_CMP_GT
+    jmp cmp_kind_done
+cmp_kind_lt:
+    mov cmpKindVal, IR_CMP_LT
+cmp_kind_done:
+    cmp cfDepth, MAX_BLOCK_DEPTH
+    jb cf_stack_ok
+    INVOKE DiagAtToken, pFile, pTokens, ADDR errTooDeep
+    mov eax, STATUS_ERR_RANGE
+    ret
+cf_stack_ok:
+    cmp stmtKind, STMT_WHILE
+    jne cf_if_setup
+    INVOKE AllocLabel, ADDR cfNextLabel, ADDR lblStart
+    INVOKE AllocLabel, ADDR cfNextLabel, ADDR lblEnd
+    mov eax, cfDepth                          ; Push (WHILE, start, end)
+    mov edx, lblStart
+    mov cfStart[eax * 4], edx
+    mov edx, lblEnd
+    mov cfEnd[eax * 4], edx
+    mov edx, STMT_WHILE
+    mov cfKinds[eax * 4], edx
+    inc cfDepth
+    ; Emit LABEL lblStart (the loop top) before the branch test
+    lea edi, rec
+    mov ecx, SIZEOF IR
+    xor eax, eax
+    rep stosb                                 ; Zero record again
+    lea edi, rec
+    mov edx, pTokens
+    mov eax, (TOKEN PTR [edx]).line
+    mov (IR PTR [edi]).line, eax
+    mov (IR PTR [edi]).opcode, IR_LABEL
+    mov eax, lblStart
+    mov (IR PTR [edi]).labelId, eax
+    INVOKE EmitIR, ADDR rec, pRecords, pIRCount
+    cmp eax, STATUS_OK
+    jne tr_emit_fail
+    jmp cf_branch
+cf_if_setup:
+    INVOKE AllocLabel, ADDR cfNextLabel, ADDR lblEnd
+    mov lblStart, 0                           ; IF has no start label
+    mov eax, cfDepth                          ; Push (IF, 0, end)
+    mov edx, lblEnd
+    mov cfEnd[eax * 4], edx
+    mov DWORD PTR cfStart[eax * 4], 0
+    mov edx, STMT_IF
+    mov cfKinds[eax * 4], edx
+    inc cfDepth
+cf_branch:
+    ; Emit BR_FALSE a, cmpKind, b -> lblEnd (shared by IF and WHILE)
+    lea edi, rec
+    mov ecx, SIZEOF IR
+    xor eax, eax
+    rep stosb                                 ; Zero record again
+    lea edi, rec
+    mov edx, pTokens
+    mov eax, (TOKEN PTR [edx]).line
+    mov (IR PTR [edi]).line, eax
+    mov (IR PTR [edi]).opcode, IR_BR_FALSE
+    mov eax, cmpKindVal
+    mov (IR PTR [edi]).cmpKind, eax
+    mov eax, lblEnd
+    mov (IR PTR [edi]).labelId, eax
+    lea esi, opDst
+    lea edi, rec
+    add edi, 4
+    mov ecx, SIZEOF OPERAND
+    rep movsb                                 ; Copy operand A
+    lea esi, opSrc
+    lea edi, rec
+    add edi, 12
+    mov ecx, SIZEOF OPERAND
+    rep movsb                                 ; Copy operand B
+    jmp tr_emit
+
+; --- END: close the innermost open block -----------------------------------
+; WHILE: JMP start (loop back) then LABEL end (fall-through target).
+; IF:    LABEL end only. Empty stack = "unmatched end" at this token.
+tr_endblk:
+    cmp cfDepth, 0
+    jne endblk_ok
+    INVOKE DiagAtToken, pFile, pTokens, ADDR errUnmatchedEnd
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+endblk_ok:
+    mov eax, cfDepth
+    dec eax                                   ; Pop: depth-1 = entry index
+    mov cfDepth, eax
+    mov blkIdx, eax
+    mov edx, cfKinds[eax * 4]
+    mov blkKind, edx
+    mov edx, cfStart[eax * 4]
+    mov lblStart, edx
+    mov edx, cfEnd[eax * 4]
+    mov lblEnd, edx
+    cmp blkKind, STMT_WHILE
+    jne endblk_if
+    ; Emit JMP lblStart (jump back to the loop top)
+    lea edi, rec
+    mov ecx, SIZEOF IR
+    xor eax, eax
+    rep stosb                                 ; Zero record again
+    lea edi, rec
+    mov edx, pTokens
+    mov eax, (TOKEN PTR [edx]).line
+    mov (IR PTR [edi]).line, eax
+    mov (IR PTR [edi]).opcode, IR_JMP
+    mov eax, lblStart
+    mov (IR PTR [edi]).labelId, eax
+    INVOKE EmitIR, ADDR rec, pRecords, pIRCount
+    cmp eax, STATUS_OK
+    jne tr_emit_fail
+endblk_if:
+    ; Emit LABEL lblEnd (where the block's BR_FALSE lands)
+    lea edi, rec
+    mov ecx, SIZEOF IR
+    xor eax, eax
+    rep stosb                                 ; Zero record again
+    lea edi, rec
+    mov edx, pTokens
+    mov eax, (TOKEN PTR [edx]).line
+    mov (IR PTR [edi]).line, eax
+    mov (IR PTR [edi]).opcode, IR_LABEL
+    mov eax, lblEnd
+    mov (IR PTR [edi]).labelId, eax
+    jmp tr_emit
 
 tr_emit:
     INVOKE EmitIR, ADDR rec, pRecords, pIRCount
     cmp eax, STATUS_OK
     je tr_ok
+    jmp tr_emit_fail
+tr_emit_fail:
     mov errCode, eax
     mov edx, pTokens
     INVOKE DiagAtToken, pFile, edx, ADDR errTooManyIR
@@ -561,6 +764,8 @@ CompileProgram PROC USES ebx ecx edx esi edi,
 
     mov lineStart, 0
     mov lineNum, 1
+    mov cfDepth, 0                            ; Fresh block stack + labels
+    mov cfNextLabel, 0                        ; for this compile
 line_loop:
     mov esi, pSrc
     add esi, lineStart
@@ -618,6 +823,12 @@ tokens_ok:
 compile_fail_ret:
     ret                             ; EAX already holds the failure code
 compile_done:
+    cmp cfDepth, 0                            ; Every block must be closed
+    je compile_ok
+    INVOKE PrintDiagnostic, pFile, lineNum, 1, ADDR errUnclosedBlock
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+compile_ok:
     mov eax, STATUS_OK
     ret
 CompileProgram ENDP

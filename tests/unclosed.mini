@@ -1,0 +1,5 @@
+; Must be rejected: while block never closed with end
+let x = 0
+while x < 3
+  add x 1
+print x

@@ -106,3 +106,4 @@ AddSymbol        PROTO pName:PTR BYTE, nameLen:DWORD, pSymbols:PTR SYMBOL, pCoun
 FindSymbol       PROTO pName:PTR BYTE, nameLen:DWORD, pSymbols:PTR SYMBOL, symCount:DWORD, pOutId:PTR DWORD
 EmitIR           PROTO pRec:PTR IR, pRecords:PTR IR, pCount:PTR DWORD
 AllocLabel       PROTO pNextLabel:PTR DWORD, pOutLabel:PTR DWORD
+GenerateCode     PROTO pOutBuf:PTR BYTE, pOutLen:PTR DWORD, pRecords:PTR IR, irCount:DWORD, symCount:DWORD

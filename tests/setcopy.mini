@@ -1,0 +1,6 @@
+; set copies current value; sub modifies in place
+let x = 10
+let y = 20
+set x y
+sub x 5
+print x

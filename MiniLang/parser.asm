@@ -31,6 +31,13 @@ errExpectedInt   BYTE "expected integer literal", 0
 errExpectedOp    BYTE "expected variable or integer operand", 0
 errExpectedCmp   BYTE "expected comparison operator", 0
 errArgCount      BYTE "wrong number of tokens in statement", 0
+errUndeclared    BYTE "undeclared variable", 0
+errAlreadyDecl   BYTE "variable already declared", 0
+errTooManySym    BYTE "too many variables", 0
+errTooManyIR     BYTE "too many statements", 0
+errBadToken      BYTE "invalid token", 0
+errIntRange      BYTE "integer out of range", 0
+errNoControl     BYTE "control flow not yet supported", 0
 
 .code
 
@@ -272,5 +279,347 @@ diag_edi:
     mov eax, STATUS_ERR_SYNTAX
     ret
 ParseStatement ENDP
+
+; ----------------------------------------------------------------------------
+; DiagAtToken (internal helper): PrintDiagnostic at token's line/col.
+; ----------------------------------------------------------------------------
+DiagAtToken PROC USES edi, pFile:PTR BYTE, pTok:PTR TOKEN, pMsg:PTR BYTE
+    mov edi, pTok
+    INVOKE PrintDiagnostic, pFile, (TOKEN PTR [edi]).line, (TOKEN PTR [edi]).col, pMsg
+    ret
+DiagAtToken ENDP
+
+; ----------------------------------------------------------------------------
+; TokenSlice (internal helper): name slice of pTok = (pSrc+srcOffset, len).
+; ----------------------------------------------------------------------------
+TokenSlice PROC USES eax edx,
+    pSrc:PTR BYTE, pTok:PTR TOKEN, pNamePtr:PTR DWORD, pNameLen:PTR DWORD
+
+    mov edx, pTok
+    mov eax, (TOKEN PTR [edx]).srcOffset
+    add eax, pSrc
+    mov edx, pNamePtr
+    mov [edx], eax
+    mov edx, pTok
+    mov eax, (TOKEN PTR [edx]).len
+    mov edx, pNameLen
+    mov [edx], eax
+    ret
+TokenSlice ENDP
+
+; ----------------------------------------------------------------------------
+; ResolveOperand (internal helper)
+;   TOK_INT -> OPR_IMM with intVal; TOK_IDENT -> OPR_SYM via FindSymbol.
+;   Returns STATUS_OK, STATUS_ERR_NOTFOUND (undeclared; caller diagnoses),
+;   or STATUS_ERR_SYNTAX for other token kinds.
+; ----------------------------------------------------------------------------
+ResolveOperand PROC USES edx edi,
+    pSrc:PTR BYTE, pTok:PTR TOKEN, pSymbols:PTR SYMBOL,
+    symCount:DWORD, pOut:PTR OPERAND
+    LOCAL namePtr:PTR BYTE
+    LOCAL sliceLen:DWORD
+    LOCAL foundId:DWORD
+
+    mov edx, pTok
+    cmp (TOKEN PTR [edx]).kind, TOK_INT
+    je res_imm
+    cmp (TOKEN PTR [edx]).kind, TOK_IDENT
+    jne res_syntax
+    INVOKE TokenSlice, pSrc, pTok, ADDR namePtr, ADDR sliceLen
+    INVOKE FindSymbol, namePtr, sliceLen, pSymbols, symCount, ADDR foundId
+    cmp eax, STATUS_OK
+    jne res_ret                     ; NOTFOUND propagates to caller
+    mov edi, pOut
+    mov (OPERAND PTR [edi]).kind, OPR_SYM
+    mov eax, foundId
+    mov (OPERAND PTR [edi]).value, eax
+    mov eax, STATUS_OK
+    ret
+res_imm:
+    mov edi, pOut
+    mov (OPERAND PTR [edi]).kind, OPR_IMM
+    mov eax, (TOKEN PTR [edx]).intVal
+    mov (OPERAND PTR [edi]).value, eax
+    mov eax, STATUS_OK
+    ret
+res_syntax:
+    mov eax, STATUS_ERR_SYNTAX
+res_ret:
+    ret
+ResolveOperand ENDP
+
+; ----------------------------------------------------------------------------
+; TranslateStatement (internal)
+;   Converts one validated statement (tokens + STMT_* kind) into one IR
+;   record via the symbol table and EmitIR. Symbol errors print a
+;   Diagnostic at the offending token and return STATUS_ERR_SYNTAX
+;   (range errors return STATUS_ERR_RANGE). STMT_NONE emits nothing.
+;   IF/WHILE/END are rejected here until the control-flow session.
+; ----------------------------------------------------------------------------
+TranslateStatement PROC USES ebx ecx edx esi edi,
+    pFile:PTR BYTE, pSrc:PTR BYTE, pTokens:PTR TOKEN,
+    stmtKind:DWORD, pSymbols:PTR SYMBOL, pSymCount:PTR DWORD,
+    pRecords:PTR IR, pIRCount:PTR DWORD
+    LOCAL rec:IR
+    LOCAL tok1:PTR TOKEN
+    LOCAL tok2:PTR TOKEN
+    LOCAL tok3:PTR TOKEN
+    LOCAL namePtr:PTR BYTE
+    LOCAL sliceLen:DWORD
+    LOCAL foundId:DWORD
+    LOCAL opDst:OPERAND
+    LOCAL opSrc:OPERAND
+    LOCAL curSymCount:DWORD
+    LOCAL errCode:DWORD
+
+    cmp stmtKind, STMT_NONE
+    je tr_ok
+
+    mov esi, pTokens
+    lea eax, [esi + SIZEOF TOKEN]
+    mov tok1, eax
+    lea eax, [esi + SIZEOF TOKEN * 2]
+    mov tok2, eax
+    lea eax, [esi + SIZEOF TOKEN * 3]
+    mov tok3, eax
+
+    lea edi, rec
+    mov ecx, SIZEOF IR
+    xor eax, eax
+    rep stosb                       ; Zero the whole record first
+    lea edi, rec
+    mov edx, pTokens
+    mov eax, (TOKEN PTR [edx]).line
+    mov (IR PTR [edi]).line, eax
+
+    cmp stmtKind, STMT_LET
+    je tr_let
+    cmp stmtKind, STMT_SET
+    je tr_assign
+    cmp stmtKind, STMT_ADD
+    je tr_assign
+    cmp stmtKind, STMT_SUB
+    je tr_assign
+    cmp stmtKind, STMT_PRINT
+    je tr_print
+    cmp stmtKind, STMT_READ
+    je tr_read
+    jmp tr_unsupported              ; IF / WHILE / END for now
+
+tr_let:
+    INVOKE TokenSlice, pSrc, tok1, ADDR namePtr, ADDR sliceLen
+    INVOKE AddSymbol, namePtr, sliceLen, pSymbols, pSymCount, ADDR foundId
+    cmp eax, STATUS_OK
+    je tr_let_ok
+    mov errCode, eax
+    cmp eax, STATUS_ERR_DUPLICATE
+    jne tr_let_range
+    INVOKE DiagAtToken, pFile, tok1, ADDR errAlreadyDecl
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+tr_let_range:
+    INVOKE DiagAtToken, pFile, tok1, ADDR errTooManySym
+    mov eax, errCode
+    ret
+tr_let_ok:
+    lea edi, rec
+    mov (IR PTR [edi]).opcode, IR_SET
+    mov (IR PTR [edi]).a.kind, OPR_SYM
+    mov eax, foundId
+    mov (IR PTR [edi]).a.value, eax
+    mov (IR PTR [edi]).b.kind, OPR_IMM
+    mov edx, tok3
+    mov eax, (TOKEN PTR [edx]).intVal
+    mov (IR PTR [edi]).b.value, eax
+    jmp tr_emit
+
+tr_assign:
+    mov edx, pSymCount
+    mov eax, [edx]
+    mov curSymCount, eax
+    INVOKE ResolveOperand, pSrc, tok1, pSymbols, curSymCount, ADDR opDst
+    cmp eax, STATUS_OK
+    je tr_assign_dst
+    INVOKE DiagAtToken, pFile, tok1, ADDR errUndeclared
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+tr_assign_dst:
+    mov edx, pSymCount
+    mov eax, [edx]
+    mov curSymCount, eax
+    INVOKE ResolveOperand, pSrc, tok2, pSymbols, curSymCount, ADDR opSrc
+    cmp eax, STATUS_OK
+    je tr_assign_src
+    INVOKE DiagAtToken, pFile, tok2, ADDR errUndeclared
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+tr_assign_src:
+    lea edi, rec
+    mov eax, IR_SET
+    cmp stmtKind, STMT_ADD
+    jne tr_opcode_check
+    mov eax, IR_ADD
+    jmp tr_opcode_set
+tr_opcode_check:
+    cmp stmtKind, STMT_SUB
+    jne tr_opcode_set
+    mov eax, IR_SUB
+tr_opcode_set:
+    mov (IR PTR [edi]).opcode, eax
+    lea esi, opDst
+    lea edi, rec
+    add edi, 4
+    mov ecx, SIZEOF OPERAND
+    rep movsb
+    lea esi, opSrc
+    lea edi, rec
+    add edi, 12
+    mov ecx, SIZEOF OPERAND
+    rep movsb
+    jmp tr_emit
+
+tr_print:
+    mov edx, pSymCount
+    mov eax, [edx]
+    mov curSymCount, eax
+    INVOKE ResolveOperand, pSrc, tok1, pSymbols, curSymCount, ADDR opDst
+    cmp eax, STATUS_OK
+    je tr_print_ok
+    INVOKE DiagAtToken, pFile, tok1, ADDR errUndeclared
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+tr_print_ok:
+    lea edi, rec
+    mov (IR PTR [edi]).opcode, IR_PRINT
+    lea esi, opDst
+    lea edi, rec
+    add edi, 4
+    mov ecx, SIZEOF OPERAND
+    rep movsb
+    jmp tr_emit
+
+tr_read:
+    mov edx, pSymCount
+    mov eax, [edx]
+    mov curSymCount, eax
+    INVOKE ResolveOperand, pSrc, tok1, pSymbols, curSymCount, ADDR opDst
+    cmp eax, STATUS_OK
+    je tr_read_ok
+    INVOKE DiagAtToken, pFile, tok1, ADDR errUndeclared
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+tr_read_ok:
+    lea edi, rec
+    mov (IR PTR [edi]).opcode, IR_READ
+    lea esi, opDst
+    lea edi, rec
+    add edi, 4
+    mov ecx, SIZEOF OPERAND
+    rep movsb
+    jmp tr_emit
+
+tr_unsupported:
+    mov edx, pTokens
+    INVOKE DiagAtToken, pFile, edx, ADDR errNoControl
+    mov eax, STATUS_ERR_SYNTAX
+    ret
+
+tr_emit:
+    INVOKE EmitIR, ADDR rec, pRecords, pIRCount
+    cmp eax, STATUS_OK
+    je tr_ok
+    mov errCode, eax
+    mov edx, pTokens
+    INVOKE DiagAtToken, pFile, edx, ADDR errTooManyIR
+    mov eax, errCode
+    ret
+tr_ok:
+    mov eax, STATUS_OK
+    ret
+TranslateStatement ENDP
+
+; ----------------------------------------------------------------------------
+; CompileProgram
+;   Driver: splits pSrc (null-terminated) into lines, and per line runs
+;   TokenizeLine -> ParseStatement -> TranslateStatement. First failure
+;   stops the compile; a Diagnostic has been printed for that failure
+;   (lexer errors are reported here at line start, column 1).
+;   Returns STATUS_OK only if every line translated successfully.
+; ----------------------------------------------------------------------------
+CompileProgram PROC USES ebx ecx edx esi edi,
+    pFile:PTR BYTE, pSrc:PTR BYTE, pSymbols:PTR SYMBOL,
+    pSymCount:PTR DWORD, pRecords:PTR IR, pIRCount:PTR DWORD,
+    pTokens:PTR TOKEN
+    LOCAL lineStart:DWORD
+    LOCAL lineNum:DWORD
+    LOCAL lineLen:DWORD
+    LOCAL scanLen:DWORD
+    LOCAL tokCount:DWORD
+    LOCAL stmtKind:DWORD
+    LOCAL errCode:DWORD
+    LOCAL pMsg:PTR BYTE
+
+    mov lineStart, 0
+    mov lineNum, 1
+line_loop:
+    mov esi, pSrc
+    add esi, lineStart
+    cmp BYTE PTR [esi], 0
+    je compile_done
+    xor ecx, ecx                    ; ECX = scan index within line
+scan_loop:
+    cmp BYTE PTR [esi + ecx], 0
+    je scan_done
+    cmp BYTE PTR [esi + ecx], 10
+    je scan_done
+    inc ecx
+    jmp scan_loop
+scan_done:
+    mov scanLen, ecx
+    mov lineLen, ecx
+    test ecx, ecx
+    jz have_line
+    cmp BYTE PTR [esi + ecx - 1], 13
+    jne have_line
+    dec lineLen                     ; Exclude CR of CRLF endings
+have_line:
+    INVOKE TokenizeLine, pSrc, lineStart, lineLen, lineNum, pTokens, ADDR tokCount
+    cmp eax, STATUS_OK
+    je tokens_ok
+    mov errCode, eax
+    lea eax, errBadToken
+    cmp errCode, STATUS_ERR_RANGE
+    jne diag_lex
+    lea eax, errIntRange
+diag_lex:
+    mov pMsg, eax
+    INVOKE PrintDiagnostic, pFile, lineNum, 1, pMsg
+    mov eax, errCode
+    ret
+tokens_ok:
+    INVOKE ParseStatement, pFile, pSrc, pTokens, tokCount, ADDR stmtKind
+    cmp eax, STATUS_OK
+    jne compile_fail_ret
+    INVOKE TranslateStatement, pFile, pSrc, pTokens, stmtKind, pSymbols, pSymCount, pRecords, pIRCount
+    cmp eax, STATUS_OK
+    jne compile_fail_ret
+    ; Advance past LF, or finish at null terminator
+    mov edi, pSrc
+    add edi, lineStart
+    add edi, scanLen
+    cmp BYTE PTR [edi], 0
+    je compile_done
+    mov eax, lineStart
+    add eax, scanLen
+    inc eax
+    mov lineStart, eax
+    inc lineNum
+    jmp line_loop
+compile_fail_ret:
+    ret                             ; EAX already holds the failure code
+compile_done:
+    mov eax, STATUS_OK
+    ret
+CompileProgram ENDP
 
 END

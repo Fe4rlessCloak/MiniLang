@@ -56,3 +56,26 @@ Run these commands from the repo root inside CrossOver `cmd.exe`:
 | Date | Bottle / macOS | `build.bat` | `compile.bat` | Notes |
 | --- | --- | --- | --- | --- |
 | 2026-12-06 | `MiniLang` / macOS | PASS | PASS | `build.bat` updated (`pushd` + unquoted `*.asm` for Wine `cmd.exe`); `poc_print42.exe` printed `+42` and `-7`; `poc_invalid.mini` failed at Stage 1 (exit code `1`, no `.exe` produced). |
+| 2026-12-21 | `MiniLang` / macOS | PASS | PASS | `./test.sh`: build PASS, `poc_print42` PASS (output matches `tests/poc_print42.expected`), `poc_invalid` PASS (rejected, exit `1`, no `.exe`). |
+
+## 5. Automated Test Runner (`./test.sh`)
+
+From the repo root on macOS (no arguments needed):
+
+```sh
+./test.sh                 # build compiler.exe, then run every test in tests/
+./test.sh poc_print42     # build, then run only the named test(s)
+```
+
+How it works:
+- Auto-detects `CrossOver.app` (in `~/Applications` or `/Applications`), defaults to the `MiniLang` bottle, and maps the repo to a drive inside the bottle (`y:\...` on this Mac).
+- Runs `crossover_env.bat` + `build.bat` once, then for each `tests/<name>.mini`:
+  - if `tests/<name>.expected` exists: runs `compile.bat`, runs the resulting `build/<name>.exe`, and compares its output with the expected file (CR and an optional leading `+` are ignored);
+  - otherwise: expects compilation to fail (non-zero exit) and no `.exe` to be created.
+- Exits `0` only when the build and every selected test pass.
+
+Adding a test case: drop `tests/<name>.mini`, and either `tests/<name>.expected` (one output line per line, e.g. `42`) for a valid program, or no `.expected` file for a program that must be rejected.
+
+Why the script needs special handling:
+- **Console output needs a pseudo-terminal.** Irvine32 `WriteInt`/`WriteString` write through the Windows console API, so a redirected `.exe` exits `0` with empty stdout. `test.sh` runs generated executables under macOS `script` (a pty) and strips terminal escape codes.
+- **Wine `cmd.exe` quirks.** `cd /d "<quoted path>"` fails on Wine, so the repo path is passed unquoted (avoid spaces in the repo path). Output is captured to temp files instead of pipes because the background `wineserver` can hold a pipe open; `test.sh` stops that bottle's wineserver on exit.

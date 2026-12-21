@@ -50,6 +50,16 @@ Every statement travels the same road. Status legend: **LIVE** = runs in `compil
         ─────────────────────────────────────────────► 8   (bypasses 2–7)
 ```
 
+**Shorthand legend** (what the abbreviations in this diagram and the session notes mean — keep adding new ones here):
+
+- `sym<N>` — an IR **symbol operand** with ID `N`. Shorthand only: the IR record stores *(kind = symbol, value = N)* as numbers, never the text `sym0`. E.g. `sym0` = the first declared variable.
+- `imm<N>` — an IR **immediate operand**: *(kind = immediate, value = N)*, the literal number itself (e.g. `imm10`, `imm-7`).
+- `var_<N>` — the **assembly variable name** code generation prints for symbol ID `N` (e.g. `var_0 DWORD 0` in `.data`). `sym0` in IR becomes `var_0` in `.asm`.
+- `L_<N>` — a **generated label** (`L_0`, `L_1`, …) from `AllocLabel`'s counter, used by `LABEL`/`JMP`/`BR_FALSE` records. Never a name from the source program.
+- `STMT_<KIND>` — parser output kind for a validated line: `STMT_NONE` (blank/comment), `STMT_LET`, `STMT_SET`, `STMT_ADD`, `STMT_SUB`, `STMT_PRINT`, `STMT_IF`, `STMT_WHILE`, `STMT_END`, `STMT_READ`.
+- `TOK_<KIND>` — token kind from the lexer: `TOK_IDENT` (word — keyword or name, told apart later), `TOK_INT`, `TOK_ASSIGN` (`=`), `TOK_CMP` (`==`, `!=`, `<`, `<=`, `>`, `>=`).
+- `srcBuf` / `outBuf` — the two big buffers in `main`: source program bytes (64 KB) and emitted assembly text (128 KB).
+
 **Today's shortcut (the only LIVE path):** stages 2–7 do not run yet. `main` uses the Day 2 PoC `CompilePrintLines`, which scans `srcBuf` directly and only understands `print <integer>` lines. Stages 3–5 are proven separately; wiring 2 → 3 → 4 → 5 → 6 → 7 into `main` is the remaining integration work, in that order.
 
 ---

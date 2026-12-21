@@ -189,3 +189,27 @@
   - Deliberate mismatch case: **detected as FAIL** with exit `1`.
 - **Viva Summary** (say it like this):
   Session 8 changed no compiler code — it is tooling so the tests can run on a Mac. `test.sh` finds CrossOver and the `MiniLang` bottle (a private fake-Windows folder with the MSVC tools and Irvine inside), then translates the Mac repo path into a Windows drive path like `y:\Documents\MiniLang`. Inside the bottle it runs the same Windows scripts as on a real PC — `crossover_env.bat` to point at the tools, then `build.bat` — and stops at once if the build fails. For each `tests/<name>.mini` it deletes any old `build/<name>.exe` first, then compiles with `compile.bat`. The verdict comes from a simple convention: if `tests/<name>.expected` exists, the test is positive — it must compile, run, and print exactly that output; if there is no `.expected` file, the test is negative — compilation must fail and leave no `.exe` behind. Two Wine quirks needed workarounds: generated programs only print when attached to a real terminal, so they are run under `script` (a fake terminal) and the output is cleaned of escape codes, carriage returns, and Irvine's leading `+` before comparing; and Wine's background `wineserver` can hang a shell pipe, so output goes to temp files and the wineserver is stopped on exit. Exit codes say which thing happened: `0` = build and all tests passed, `1` = a failure, `2` = setup problem (no CrossOver or bottle). Adding a test is just dropping a `.mini` file in `tests/` — plus a `.expected` if it should succeed. The Days 3–4 lexer/parser test harnesses are not in `tests/`, so this runner covers the Day 1–2 pipeline only.
+
+---
+
+## Session 9 (Day 5): Symbol Table (`symbols.asm`)
+
+- **Date**: 2026-12-21
+- **Procedures**: `AddSymbol` and `FindSymbol` in `MiniLang/symbols.asm`, plus the `SYMBOL` struct, `MAX_SYMBOLS`/`MAX_NAME_LEN` constants, two new status codes, and prototypes in `MiniLang/common.inc`.
+- **Contract**:
+  - **Data**: `SYMBOL` = `symName[32]` (null-terminated, max 31 chars) + `id` DWORD = 36 bytes. Table is caller-owned: an array of `MAX_SYMBOLS (256)` slots plus a count DWORD.
+  - **`AddSymbol(pName, nameLen, pSymbols, pCount, pOutId)`**: copies the name slice (points into `srcBuf`, not null-terminated), appends a null, sets `id` = old count, then increments count and writes the ID. Returns `EAX = STATUS_OK (0)`, `STATUS_ERR_SYNTAX (3)` for an empty name, `STATUS_ERR_RANGE (4)` for nameLen ≥ 32 or a full table, `STATUS_ERR_DUPLICATE (5)` if the name exists. Failures change nothing.
+  - **`FindSymbol(pName, nameLen, pSymbols, symCount, pOutId)`**: linear scan; match = same length, same bytes, stored null right after. Returns `STATUS_OK (0)` with `[pOutId]` set, or `STATUS_ERR_NOTFOUND (6)` (also for empty/over-long slices).
+  - **Calling convention**: `STDCALL`; `FindSymbol` preserves EBX/ECX/EDX/ESI/EDI, `AddSymbol` preserves ECX/EDX/ESI/EDI. Neither prints — callers turn codes into diagnostics.
+- **Changed / Added Lines**:
+  - `MiniLang/common.inc`: +2 status codes (`STATUS_ERR_DUPLICATE=5`, `STATUS_ERR_NOTFOUND=6`), +2 limits (`MAX_SYMBOLS=256`, `MAX_NAME_LEN=32`), +6-line `SYMBOL` struct, +2 prototypes.
+  - `MiniLang/symbols.asm`: new, ~110 lines including contract comments.
+- **Trace Summary**:
+  - Normal: `AddSymbol("x",1)` → ID 0, count 1; `AddSymbol("total",5)` → ID 1, count 2; `FindSymbol("total",5)` → OK, ID 1; `FindSymbol("x",1)` → OK, ID 0.
+  - Invalid: second `AddSymbol("x",1)` → `STATUS_ERR_DUPLICATE (5)`, count stays 2; `FindSymbol("missing",7)` → `STATUS_ERR_NOTFOUND (6)`; 32-char name → `STATUS_ERR_RANGE (4)`; empty name → `STATUS_ERR_SYNTAX (3)`; count forced to 256 → next add `STATUS_ERR_RANGE (4)`.
+  - Bug found by harness + listing: field named `name` assembled as zero bytes (`SYMBOL` size 4, `id` at offset 0) — renamed to `symName`, size became 36. Also `[pCount]` passed to nested `INVOKE` handed over the count's *address*, not its value (scan ran off the table, Wine page fault) — fixed by loading through a local.
+- **Test Results**:
+  - `symtest.exe` harness (17 checks: add/find/duplicate/notfound/over-long/empty/full): **PASSED** (exit `0`; failures reported as a bitmask during development — final mask `0`).
+  - `./test.sh` regression: **PASSED** (`2/2 tests passed`, exit `0`; `build.bat` glob-assembles `symbols.asm` into `compiler.exe`).
+- **Viva Summary** (say it like this):
+  The symbol table is the compiler's memory for variable names — a dictionary from name to number. `AddSymbol` writes a new name into the next free slot, copies its letters in, adds an ending null, and stamps it with the next ID number; if that name is already there, it refuses and says "duplicate." `FindSymbol` reads the dictionary back: it walks slot by slot comparing letters until the name matches exactly, then hands back that name's ID — or "not found" if the program uses a variable it never declared. These numbers are what IR will store instead of names, and what code generation later turns into `var_0`, `var_1`, and so on. Nothing calls this yet — like Days 3–4, it is built and proven on its own first; wiring it into the parser (so `let` declares and every other statement looks names up) is a later session.
